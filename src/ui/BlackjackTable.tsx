@@ -75,6 +75,11 @@ export default function BlackjackTable({
   const [showPlaque, setShowPlaque] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
   const roundNo = useRef(0);
+  /** Total credits deducted from the bankroll during the current round (stake,
+   *  insurance premium, double extra). `roundNet` is the true P&L *before* the
+   *  UI's own deductions, so settle must hand back what was taken — otherwise
+   *  wins net zero, losses cost double, and pushes cost the stake. */
+  const deductedRef = useRef(0);
   const countRef = useRef({ counter: new HiLoCounter(), round: -1, fed: new Set<Card>() });
 
   const st = stRef.current;
@@ -105,7 +110,10 @@ export default function BlackjackTable({
   function finalizeRound() {
     const st = stRef.current!;
     const net = roundNet(st);
-    adjust(net);
+    // Hand back everything deducted during the round (stake, insurance, double
+    // extra) on top of the engine's net — the engine's net is the true P&L and
+    // already accounts for the stakes themselves.
+    adjust(net + deductedRef.current);
     const rec = recordPlay(net);
     if (rec.blockEnded && rec.refund > 0) {
       adjust(rec.refund);
@@ -130,6 +138,7 @@ export default function BlackjackTable({
     if (bet < 1 || bet > bankroll || st.phase === 'player') return;
     sfx.chip();
     adjust(-bet);
+    deductedRef.current = bet;
     roundNo.current += 1;
     dealRound(st, bet);
     sfx.deal();
@@ -147,6 +156,7 @@ export default function BlackjackTable({
     const st = stRef.current!;
     if (tookInsurance) {
       adjust(-Math.floor(bet / 2));
+      deductedRef.current += Math.floor(bet / 2);
       takeInsurance(st, Math.floor(bet / 2));
       sfx.chip();
     }
@@ -179,6 +189,7 @@ export default function BlackjackTable({
         return;
       }
       adjust(-hand.bet);
+      deductedRef.current += hand.bet;
       sfx.chip();
     }
     sfx[action === 'surrender' ? 'flip' : 'deal']();

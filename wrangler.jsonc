@@ -1,0 +1,32 @@
+// Cloudflare Worker + Durable Object for the two-player tournament.
+// The SPA is built separately with `vite build --base=/ --outDir dist-worker`
+// (see package.json "build:worker") and served as static assets; GitHub Pages
+// keeps serving the solo build from dist/ with its /benevolent-casino/ base.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "benevolent-casino",
+  "main": "server/worker.ts",
+  "compatibility_date": "2026-06-01",
+  "assets": {
+    "directory": "./dist-worker",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "TOURNAMENT_ROOM",
+        "class_name": "TournamentRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1-tournament-room",
+      "new_sqlite_classes": ["TournamentRoom"]
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

@@ -12,17 +12,24 @@ export default function Floor({
   rebate,
   onEnterBlackjack,
   onEnterVideoPoker,
+  onEnterTournament,
   onRefill,
 }: {
   bankroll: number;
   rebate: MachineProps['rebate'];
   onEnterBlackjack: () => void;
   onEnterVideoPoker: () => void;
+  onEnterTournament: () => void;
   onRefill: () => void;
 }) {
+  // The tournament needs the Worker's /ws endpoint; GitHub Pages has none,
+  // so the cabinet only appears where a server can actually answer.
+  const canTournament = !location.hostname.endsWith('github.io');
+
   useHotkeys({
     b: onEnterBlackjack,
     v: onEnterVideoPoker,
+    ...(canTournament ? { t: onEnterTournament } : {}),
   });
 
   return (
@@ -61,6 +68,23 @@ export default function Floor({
           <div className="cabinet-plaque">full house 12 · flush 9 · royal 800/coin at max</div>
           <div className="cabinet-odds">return ≈ 106.24% with simple strategy</div>
         </button>
+
+        {canTournament && (
+          <button className="machine-cabinet mp-cabinet" onClick={onEnterTournament}>
+            <span className="keycap cabinet-key">T</span>
+            <div className="cabinet-screen">
+              <div className="cabinet-title">TOURNAMENT</div>
+              <div className="cabinet-pays">2 PLAYERS · SHARED DECK</div>
+              <div className="cabinet-cards">
+                <span className="mini-card">A♠</span>
+                <span className="mini-card mini-red">K♥</span>
+                <span className="mini-card">J♦</span>
+              </div>
+            </div>
+            <div className="cabinet-plaque">blackjack + jacks or better · 40 hands per round</div>
+            <div className="cabinet-odds">500 cr each · fixed 5 cr bets · most credits wins</div>
+          </button>
+        )}
       </div>
 
       <div className="floor-footer">
@@ -77,7 +101,14 @@ export default function Floor({
           blocks completed {rebate.blocksCompleted}
         </div>
         <div className="hotkey-hint">
-          <b>B</b>lackjack · <b>V</b>ideo poker · press <b>?</b> for all hotkeys
+          <b>B</b>lackjack · <b>V</b>ideo poker
+          {canTournament && (
+            <>
+              {' · '}
+              <b>T</b>ournament
+            </>
+          )}{' '}
+          · press <b>?</b> for all hotkeys
         </div>
       </div>
     </div>

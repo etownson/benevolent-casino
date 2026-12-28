@@ -37,6 +37,7 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
             rows={[
               ['B', 'Sit down at Blackjack'],
               ['V', 'Sit down at Video Poker'],
+              ['T', 'Two-player Tournament'],
             ]}
           />
           <Group
@@ -58,6 +59,14 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
               ['Space / Enter', 'Deal · draw'],
               ['1 – 5', 'Set coins (betting) · toggle hold (draw)'],
               ['M', 'Max coins'],
+            ]}
+          />
+          <Group
+            title="TOURNAMENT"
+            rows={[
+              ['H / S / D / P', 'Hit · Stand · Double · Split'],
+              ['1 – 5', 'Toggle hold on a card (Jacks or Better)'],
+              ['Space / Enter', 'Confirm holds · READY for next hand'],
             ]}
           />
           <Group

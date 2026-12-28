@@ -999,3 +999,396 @@ body {
   color: #6e604a;
   background: var(--bg);
 }
+/* ============================================================
+   Tournament — two-player, shared-deck competition.
+   ============================================================ */
+
+.mp-page {
+  min-height: 0;
+}
+
+.mp-topbar-info {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mp-room-chip {
+  font-family: 'Courier New', monospace;
+  font-weight: bold;
+  font-size: 14px;
+  letter-spacing: 2px;
+  color: var(--brass);
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid var(--brass-dim);
+  padding: 3px 10px;
+  border-radius: 6px;
+}
+
+.mp-round-chip {
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: rgba(243, 233, 210, 0.85);
+}
+
+.mp-status {
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+
+.mp-status-open {
+  color: #7fd48a;
+}
+
+.mp-status-connecting {
+  color: #f5d76e;
+}
+
+.mp-status-closed,
+.mp-status-idle {
+  color: #f5baba;
+}
+
+.mp-banner {
+  padding: 8px 16px;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.5px;
+  background: #3a2a10;
+  color: #f5d76e;
+  border-bottom: 1px solid var(--brass-dim);
+  cursor: pointer;
+}
+
+/* ---------- menu ---------- */
+
+.mp-menu {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 30px 16px 60px;
+  background:
+    radial-gradient(ellipse at 50% 20%, var(--felt-dark) 0%, var(--bg) 70%);
+}
+
+.mp-menu-title {
+  font-size: 26px;
+  font-weight: 900;
+  letter-spacing: 4px;
+  color: var(--brass);
+  text-shadow: 0 0 18px rgba(201, 162, 39, 0.35);
+}
+
+.mp-menu-sub {
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: rgba(243, 233, 210, 0.7);
+}
+
+.mp-menu-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.mp-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: var(--panel);
+  border: 1px solid var(--brass-dim);
+  border-radius: 12px;
+  padding: 22px 26px;
+  min-width: 320px;
+}
+
+.mp-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: rgba(243, 233, 210, 0.75);
+}
+
+.mp-form input {
+  background: #12100c;
+  border: 1px solid var(--brass-dim);
+  border-radius: 6px;
+  color: var(--cream);
+  font-size: 16px;
+  padding: 8px 10px;
+  letter-spacing: 2px;
+}
+
+.mp-form input:focus {
+  outline: none;
+  border-color: var(--brass);
+}
+
+.mp-choice-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-form-buttons {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.mp-menu-hint {
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: rgba(243, 233, 210, 0.55);
+  text-align: center;
+}
+
+/* ---------- players strip ---------- */
+
+.mp-players {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  padding: 10px 16px;
+  background: linear-gradient(#241a10, var(--wood));
+  border-bottom: 1px solid rgba(201, 162, 39, 0.25);
+  flex-wrap: wrap;
+}
+
+.mp-player-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(201, 162, 39, 0.3);
+  border-radius: 20px;
+  padding: 4px 14px;
+  font-size: 13px;
+}
+
+.mp-player-you {
+  border-color: var(--brass);
+  box-shadow: 0 0 10px rgba(201, 162, 39, 0.25);
+}
+
+.mp-player-off {
+  opacity: 0.55;
+}
+
+.mp-player-name {
+  letter-spacing: 0.5px;
+}
+
+.mp-player-credits {
+  font-family: 'Courier New', monospace;
+  font-weight: bold;
+  color: var(--brass);
+}
+
+.mp-player-dot {
+  font-size: 10px;
+  color: #7fd48a;
+}
+
+.mp-player-off .mp-player-dot {
+  color: #999;
+}
+
+/* ---------- lobby ---------- */
+
+.mp-lobby {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+  padding: 30px 16px;
+  background:
+    radial-gradient(ellipse at 50% 30%, var(--felt) 0%, var(--felt-dark) 75%, #06301f 100%);
+}
+
+.mp-lobby-code {
+  text-align: center;
+}
+
+.mp-lobby-code-label {
+  font-size: 11px;
+  letter-spacing: 4px;
+  color: rgba(243, 233, 210, 0.6);
+}
+
+.mp-lobby-code-value {
+  font-family: 'Courier New', monospace;
+  font-size: 52px;
+  font-weight: 900;
+  letter-spacing: 14px;
+  color: var(--brass);
+  text-shadow: 0 0 24px rgba(201, 162, 39, 0.4);
+  margin: 6px 0 10px;
+}
+
+.mp-lobby-code-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+}
+
+.mp-lobby-settings {
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: rgba(243, 233, 210, 0.8);
+  text-align: center;
+}
+
+.mp-lobby-wait {
+  font-size: 14px;
+  letter-spacing: 2px;
+  color: rgba(243, 233, 210, 0.7);
+  animation: mp-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes mp-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+/* ---------- match felt ---------- */
+
+.mp-felt {
+  gap: 14px;
+  padding-bottom: 40px;
+}
+
+.mp-bj-hand {
+  margin-bottom: 8px;
+}
+
+.mp-job-row {
+  width: 100%;
+  max-width: 640px;
+}
+
+.mp-job-top {
+  opacity: 0.95;
+}
+
+.mp-footnote {
+  padding: 8px 16px 14px;
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #6e604a;
+  background: var(--bg);
+}
+
+/* ---------- settlement / game over ---------- */
+
+.mp-settle {
+  position: absolute;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  background: rgba(10, 8, 5, 0.88);
+  border: 1px solid var(--brass-dim);
+  border-radius: 14px;
+  padding: 16px 28px;
+  z-index: 5;
+}
+
+.mp-settle-net {
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 2px;
+}
+
+.mp-settle-win {
+  color: #7fd48a;
+}
+
+.mp-settle-loss {
+  color: #f5baba;
+}
+
+.mp-over {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 30px 16px;
+  background:
+    radial-gradient(ellipse at 50% 30%, var(--felt) 0%, var(--felt-dark) 75%, #06301f 100%);
+}
+
+.mp-over-title {
+  font-size: 30px;
+  font-weight: 900;
+  letter-spacing: 4px;
+  color: var(--cream);
+  text-align: center;
+}
+
+.mp-over-reason {
+  font-size: 13px;
+  letter-spacing: 2px;
+  color: rgba(243, 233, 210, 0.7);
+  text-transform: uppercase;
+}
+
+.mp-over-scores {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+}
+
+.mp-over-score {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(201, 162, 39, 0.3);
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-size: 14px;
+}
+
+.mp-over-score b {
+  font-family: 'Courier New', monospace;
+  color: var(--brass);
+}
+
+/* ---------- floor cabinet accent ---------- */
+
+.mp-cabinet .cabinet-screen {
+  background: linear-gradient(160deg, #101827 0%, #0a0f18 100%);
+  border-color: #2a4a7a;
+}
+
+.mp-cabinet .cabinet-title {
+  color: #7fb4ff;
+}
+
+.mp-cabinet .cabinet-pays {
+  color: #9fd0ff;
+}
+
+.mp-cabinet:hover {
+  box-shadow: 0 0 26px rgba(90, 140, 255, 0.35);
+}

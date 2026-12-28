@@ -10,10 +10,11 @@ import { setMuted, sfx } from './ui/sfx';
 import Floor from './ui/Floor';
 import BlackjackTable from './ui/BlackjackTable';
 import VideoPoker from './ui/VideoPoker';
+import Tournament from './ui/Tournament';
 import RebateMeter from './ui/RebateMeter';
 import HotkeyLegend from './ui/HotkeyLegend';
 
-type Screen = 'floor' | 'blackjack' | 'videopoker';
+type Screen = 'floor' | 'blackjack' | 'videopoker' | 'tournament';
 
 export default function App() {
   const initial = useRef(loadPersisted());
@@ -24,6 +25,27 @@ export default function App() {
   const [showLegend, setShowLegend] = useState(false);
   const rebateRef = useRef<RebateState>(deserializeRebate(initial.current.rebate));
   const [rebateTick, setRebateTick] = useState(0);
+
+  // Deep link (?t=CODE): land straight in the tournament as a guest, then
+  // strip the param so a later visit to the Floor doesn't re-join.
+  const [inviteRoom, setInviteRoom] = useState<string | null>(null);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const t = params.get('t');
+    if (!t) return;
+    const code = t.toUpperCase().replace(/[^A-Z2-9]/g, '').slice(0, 5);
+    params.delete('t');
+    const qs = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash,
+    );
+    if (code.length === 5) {
+      setInviteRoom(code);
+      setScreen('tournament');
+    }
+  }, []);
 
   // mute flag follows the sound setting
   useEffect(() => {
@@ -106,7 +128,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-bar">
-        {screen !== 'floor' && (
+        {screen !== 'floor' && screen !== 'tournament' && (
           <>
             <RebateMeter rebate={rebateRef.current} />
             <div className="app-bankroll">{fmt(bankroll)} CR</div>
@@ -200,6 +222,10 @@ export default function App() {
             sfx.chip();
             setScreen('videopoker');
           }}
+          onEnterTournament={() => {
+            sfx.chip();
+            setScreen('tournament');
+          }}
           onRefill={() => {
             sfx.win();
             setBankroll((b) => b + 500);
@@ -208,6 +234,15 @@ export default function App() {
       )}
       {screen === 'blackjack' && <BlackjackTable {...machineProps} />}
       {screen === 'videopoker' && <VideoPoker {...machineProps} />}
+      {screen === 'tournament' && (
+        <Tournament
+          initialRoom={inviteRoom ?? undefined}
+          onExit={() => {
+            sfx.click();
+            setScreen('floor');
+          }}
+        />
+      )}
 
       {showLegend && <HotkeyLegend onClose={() => setShowLegend(false)} />}
 
