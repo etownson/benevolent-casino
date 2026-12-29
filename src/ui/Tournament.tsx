@@ -33,6 +33,7 @@ import {
   stepDelayMs,
 } from './bjReveal';
 import CardView from './Card';
+import CasinoMachine from './CasinoMachine';
 import { WinTier } from './WinCelebration';
 import useHotkeys from './useHotkeys';
 import { fmt } from './persist';
@@ -425,150 +426,357 @@ export default function Tournament({
   // --- render --------------------------------------------------------------------
 
   const you = view?.you ?? 0;
+  const settledNet = view && view.phase === 'settling' ? yourNet(view) : 0;
+  const isWinNow =
+    (view?.phase === 'settling' && (!bj || bjReveal?.resultsVisible) && settledNet > 0) ||
+    (showOverPanel && view?.winner === you);
+
+  const candleState: 'idle' | 'win' | 'alert' | 'offline' =
+    isWinNow
+      ? 'win'
+      : status === 'connecting'
+        ? 'alert'
+        : status === 'closed' && view !== null
+          ? 'offline'
+          : 'idle';
+
+  const subtitle = view
+    ? view.phase === 'lobby'
+      ? `ROOM ${view.roomId} · ${view.config.rounds} RD · ${GAME_LABEL[view.config.games]}`
+      : `ROUND ${view.round}/${view.config.rounds} · HAND ${view.handInRound}/${HANDS_PER_ROUND} · ${
+          view.game === 'jobj' ? 'JACKS OR BETTER' : 'BLACKJACK'
+        }`
+    : `DUPLICATE DECK · ${TOURNAMENT_BET} CR FIXED BET · BOTH PLAYERS WIN BANKROLL PRIZES`;
+
+  const hostRoom = () => connect('host', { create: { rounds, games } });
+  const joinRoom = () => {
+    const code = joinCode.trim().toUpperCase();
+    if (code.length !== 5) {
+      setError('Room codes are 5 characters — check with the host.');
+      return;
+    }
+    connect('guest', { room: code });
+  };
+
+  let deck: React.ReactNode = null;
+  if (!view) {
+    if (menu === 'choose') {
+      deck = (
+        <div className="bj-deck-actions">
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal"
+            onClick={() => {
+              sfx.click();
+              setMenu('host');
+            }}
+          >
+            <span className="cab-btn-hero-main">HOST ROOM</span>
+          </button>
+          <button
+            type="button"
+            className="cab-btn cab-btn-action cab-btn-gold"
+            onClick={() => {
+              sfx.click();
+              setMenu('join');
+            }}
+          >
+            <span className="cab-btn-label">JOIN WITH CODE</span>
+          </button>
+        </div>
+      );
+    } else if (menu === 'host') {
+      deck = (
+        <div className="bj-deck-actions">
+          <button
+            type="button"
+            className="cab-btn cab-btn-action cab-btn-blue"
+            onClick={() => {
+              sfx.click();
+              setMenu('choose');
+            }}
+          >
+            <span className="cab-btn-label">← BACK</span>
+          </button>
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal"
+            onClick={hostRoom}
+            disabled={status === 'connecting'}
+          >
+            <span className="cab-btn-hero-main">CREATE ROOM</span>
+          </button>
+        </div>
+      );
+    } else {
+      deck = (
+        <div className="bj-deck-actions">
+          <button
+            type="button"
+            className="cab-btn cab-btn-action cab-btn-blue"
+            onClick={() => {
+              sfx.click();
+              setMenu('choose');
+            }}
+          >
+            <span className="cab-btn-label">← BACK</span>
+          </button>
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal"
+            onClick={joinRoom}
+            disabled={status === 'connecting'}
+          >
+            <span className="cab-btn-hero-main">JOIN ROOM</span>
+          </button>
+        </div>
+      );
+    }
+  } else if (view.phase === 'lobby') {
+    const bothIn = view.players.every((p) => p.connected);
+    deck = (
+      <div className="bj-deck-actions">
+        {view.you === 0 ? (
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal"
+            disabled={!bothIn}
+            onClick={startMatch}
+          >
+            <span className="cab-btn-hero-main">
+              {bothIn ? 'START TOURNAMENT' : 'WAITING FOR PLAYER…'}
+            </span>
+          </button>
+        ) : (
+          <div className="mp-lobby-wait">WAITING FOR HOST TO START…</div>
+        )}
+      </div>
+    );
+  } else if (showBjBoard && bj && bjReveal) {
+    deck = (
+      <div className="bj-deck">
+        {view.phase === 'playing' && (
+          <div className="bj-deck-actions">
+            {bj.legalActions.length > 0 ? (
+              <>
+                {bj.legalActions.includes('hit') && (
+                  <button
+                    type="button"
+                    className="cab-btn cab-btn-action cab-btn-deal"
+                    onClick={() => sendAction('hit')}
+                  >
+                    <span className="cab-btn-label">HIT</span>
+                    <span className="keycap cab-btn-key">H</span>
+                  </button>
+                )}
+                {bj.legalActions.includes('stand') && (
+                  <button
+                    type="button"
+                    className="cab-btn cab-btn-action cab-btn-blue"
+                    onClick={() => sendAction('stand')}
+                  >
+                    <span className="cab-btn-label">STAND</span>
+                    <span className="keycap cab-btn-key">S</span>
+                  </button>
+                )}
+                {bj.legalActions.includes('double') && (
+                  <button
+                    type="button"
+                    className="cab-btn cab-btn-action cab-btn-gold"
+                    onClick={() => sendAction('double')}
+                  >
+                    <span className="cab-btn-label">DOUBLE</span>
+                    <span className="keycap cab-btn-key">D</span>
+                  </button>
+                )}
+                {bj.legalActions.includes('split') && (
+                  <button
+                    type="button"
+                    className="cab-btn cab-btn-action cab-btn-violet"
+                    onClick={() => sendAction('split')}
+                  >
+                    <span className="cab-btn-label">SPLIT</span>
+                    <span className="keycap cab-btn-key">P</span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <div className="mp-lobby-wait">
+                WAITING FOR {view.players[1 - you].name.toUpperCase()}…
+              </div>
+            )}
+          </div>
+        )}
+        {bj.settled && bjReveal.revealing && (
+          <div className="mp-dealer-wait">
+            {bjReveal.holeVisible ? 'DEALER DRAWING…' : "DEALER'S TURN…"}
+          </div>
+        )}
+        {view.phase === 'settling' && bjReveal.resultsVisible && (
+          <SettlePanel view={view} onReady={sendReady} />
+        )}
+        {view.phase === 'over' && bjReveal.resultsVisible && (
+          <SettleOverPanel view={view} onContinue={dismissOverHold} />
+        )}
+      </div>
+    );
+  } else if (showJobBoard && job) {
+    const activeHeld = localHolds ?? job.hands[you].held;
+    const canHoldNow = view.phase === 'playing' && job.canHold && !job.youConfirmed;
+    deck = (
+      <div className="vp-deck">
+        <div className="vp-hold-deck" role="group" aria-label="Tournament card hold buttons">
+          {[0, 1, 2, 3, 4].map((i) => {
+            const isHeld = activeHeld[i];
+            return (
+              <button
+                key={i}
+                type="button"
+                className={`cab-btn cab-btn-hold${isHeld ? ' cab-btn-hold-on' : ''}${
+                  canHoldNow ? ' cab-btn-hold-ready' : ''
+                }`}
+                disabled={!canHoldNow}
+                onClick={() => toggleHold(i)}
+              >
+                <span className="cab-btn-label">{isHeld ? 'HELD' : 'HOLD'}</span>
+                <span className="keycap cab-btn-key">{i + 1}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="bj-deck-actions">
+          {view.phase === 'playing' &&
+            (!job.youConfirmed ? (
+              <button
+                type="button"
+                className="cab-btn cab-btn-hero cab-btn-deal"
+                onClick={confirmHolds}
+              >
+                <span className="cab-btn-hero-main">CONFIRM HOLDS</span>
+                <span className="keycap cab-btn-key">SPACE</span>
+              </button>
+            ) : (
+              <div className="mp-lobby-wait">
+                {job.oppConfirmed
+                  ? 'SETTLING…'
+                  : `WAITING FOR ${view.players[1 - you].name.toUpperCase()}…`}
+              </div>
+            ))}
+          {view.phase === 'settling' && <SettlePanel view={view} onReady={sendReady} />}
+        </div>
+      </div>
+    );
+  } else if (showOverPanel) {
+    deck = (
+      <div className="bj-deck-actions">
+        {view.you === 0 ? (
+          <button type="button" className="cab-btn cab-btn-hero cab-btn-deal" onClick={startMatch}>
+            <span className="cab-btn-hero-main">PLAY AGAIN</span>
+          </button>
+        ) : (
+          <div className="mp-lobby-wait">WAITING FOR HOST TO RESTART…</div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="table-page mp-page">
-      <div className="table-topbar">
-        <button className="btn btn-ghost" onClick={onExit}>
-          ← FLOOR
-        </button>
-        <div className="machine-name">TOURNAMENT</div>
-        {view && (
-          <div className="mp-topbar-info">
-            <span className="mp-room-chip" title="Room code">
-              ROOM {view.roomId}
-            </span>
-            {view.phase !== 'lobby' && (
-              <span className="mp-round-chip">
-                ROUND {view.round}/{view.config.rounds} · HAND {view.handInRound}/{HANDS_PER_ROUND} ·{' '}
-                {view.game === 'jobj' ? 'JACKS OR BETTER' : 'BLACKJACK'}
+      <CasinoMachine
+        variant="mp"
+        title="2P LINKED TOURNAMENT"
+        subtitle={subtitle}
+        onExit={onExit}
+        winActive={Boolean(isWinNow)}
+        candleState={candleState}
+        screenName={screenName}
+        machineSerial="BCC-LINK-2P"
+        extraHeaderRight={
+          view ? (
+            <div className="mp-topbar-info">
+              <span className="mp-room-chip" title="Room code">
+                {view.roomId}
               </span>
-            )}
-            <span className={`mp-status mp-status-${status}`}>
-              {status === 'open' ? '● online' : status === 'connecting' ? '◌ connecting…' : '○ offline'}
-            </span>
+              <span className={`mp-status mp-status-${status}`}>
+                {status === 'open' ? '● LIVE' : status === 'connecting' ? '◌ LINK' : '○ OFF'}
+              </span>
+            </div>
+          ) : undefined
+        }
+        headerStrip={
+          view ? <PlayerStrip view={view} creditOverrides={creditOverrides} /> : undefined
+        }
+        meters={
+          view && view.phase !== 'lobby'
+            ? {
+                win: Math.max(0, settledNet),
+                winLabel: 'HAND',
+                bet: TOURNAMENT_BET,
+                betLabel: 'BET',
+                credits: creditOverrides ? creditOverrides[you] : view.players[you].credits,
+                creditsLabel: 'STACK',
+                rightSlot: (
+                  <div className="mp-led-round">
+                    RD {view.round}/{view.config.rounds} · H{view.handInRound}/{HANDS_PER_ROUND}
+                  </div>
+                ),
+              }
+            : undefined
+        }
+        deck={deck}
+        footnote={
+          <span>
+            fixed bet {TOURNAMENT_BET} cr/hand · each player starts with {TOURNAMENT_START_CREDITS}{' '}
+            cr · duplicated deck per hand — pure fair skill test
+          </span>
+        }
+      >
+        {(error || oppNote) && (
+          <div
+            className="mp-banner"
+            onClick={() => {
+              setError(null);
+              setOppNote(null);
+            }}
+          >
+            {error ?? oppNote}
           </div>
         )}
-      </div>
 
-      {(error || oppNote) && (
-        <div className="mp-banner" onClick={() => { setError(null); setOppNote(null); }}>
-          {error ?? oppNote}
-        </div>
-      )}
+        {!view && (
+          <MenuScreen
+            menu={menu}
+            name={name}
+            setName={setName}
+            joinCode={joinCode}
+            setJoinCode={setJoinCode}
+            rounds={rounds}
+            setRounds={setRounds}
+            games={games}
+            setGames={setGames}
+            status={status}
+            onHost={hostRoom}
+            onJoin={joinRoom}
+          />
+        )}
 
-      {!view && <MenuScreen menu={menu} setMenu={setMenu} name={name} setName={setName}
-        joinCode={joinCode} setJoinCode={setJoinCode} rounds={rounds} setRounds={setRounds}
-        games={games} setGames={setGames} status={status}
-        onHost={() => connect('host', { create: { rounds, games } })}
-        onJoin={() => {
-          const code = joinCode.trim().toUpperCase();
-          if (code.length !== 5) {
-            setError('Room codes are 5 characters — check with the host.');
-            return;
-          }
-          connect('guest', { room: code });
-        }}
-      />}
+        {view && view.phase === 'lobby' && (
+          <LobbyPanel view={view} onCopy={copy} copied={copied} />
+        )}
 
-      {view && (
-        <>
-          <PlayerStrip view={view} creditOverrides={creditOverrides} />
+        {showBjBoard && bj && bjReveal && <BjBoard view={view} reveal={bjReveal} handKey={handKey} />}
 
-          {view.phase === 'lobby' && (
-            <LobbyPanel view={view} onStart={startMatch} onCopy={copy} copied={copied} />
-          )}
+        {showJobBoard && job && (
+          <JobBoard
+            view={view}
+            held={localHolds ?? job.hands[you].held}
+            handKey={handKey}
+            onToggle={toggleHold}
+          />
+        )}
 
-          {showBjBoard && bj && bjReveal && (
-            <>
-              <BjBoard view={view} reveal={bjReveal} handKey={handKey} />
-              <div className="controls mp-controls">
-                {view.phase === 'playing' && (
-                  <div className="action-controls">
-                    {bj.legalActions.length > 0 ? (
-                      <>
-                        {bj.legalActions.includes('hit') && (
-                          <button className="btn btn-primary btn-big" onClick={() => sendAction('hit')}>
-                            HIT <span className="keycap btn-key">H</span>
-                          </button>
-                        )}
-                        {bj.legalActions.includes('stand') && (
-                          <button className="btn btn-big" onClick={() => sendAction('stand')}>
-                            STAND <span className="keycap btn-key">S</span>
-                          </button>
-                        )}
-                        {bj.legalActions.includes('double') && (
-                          <button className="btn btn-big" onClick={() => sendAction('double')}>
-                            DOUBLE <span className="keycap btn-key">D</span>
-                          </button>
-                        )}
-                        {bj.legalActions.includes('split') && (
-                          <button className="btn btn-big" onClick={() => sendAction('split')}>
-                            SPLIT <span className="keycap btn-key">P</span>
-                          </button>
-                        )}
-                      </>
-                    ) : (
-                      <div className="mp-lobby-wait">
-                        waiting for {view.players[1 - you].name}…
-                      </div>
-                    )}
-                  </div>
-                )}
-                {bj.settled && bjReveal.revealing && (
-                  <div className="mp-dealer-wait">
-                    {bjReveal.holeVisible ? 'DEALER DRAWING…' : "DEALER'S TURN…"}
-                  </div>
-                )}
-                {view.phase === 'settling' && bjReveal.resultsVisible && (
-                  <SettlePanel view={view} onReady={sendReady} />
-                )}
-                {view.phase === 'over' && bjReveal.resultsVisible && (
-                  <SettleOverPanel view={view} onContinue={dismissOverHold} />
-                )}
-              </div>
-            </>
-          )}
-
-          {showJobBoard && job && (
-            <>
-              <JobBoard
-                view={view}
-                held={localHolds ?? job.hands[you].held}
-                handKey={handKey}
-                onToggle={toggleHold}
-              />
-              <div className="controls mp-controls">
-                {view.phase === 'playing' && (
-                  <div className="action-controls">
-                    {!job.youConfirmed ? (
-                      <button className="btn btn-primary btn-big" onClick={confirmHolds}>
-                        CONFIRM HOLDS <span className="keycap btn-key">␣</span>
-                      </button>
-                    ) : (
-                      <div className="mp-lobby-wait">
-                        {job.oppConfirmed
-                          ? 'settling…'
-                          : `waiting for ${view.players[1 - you].name}…`}
-                      </div>
-                    )}
-                  </div>
-                )}
-                {view.phase === 'settling' && (
-                  <SettlePanel view={view} onReady={sendReady} />
-                )}
-              </div>
-            </>
-          )}
-
-          {showOverPanel && <OverPanel view={view} onRestart={startMatch} />}
-        </>
-      )}
-
-      <div className="mp-footnote">
-        fixed bet {TOURNAMENT_BET} cr/hand · each player starts with {TOURNAMENT_START_CREDITS} cr ·
-        duplicated deck per hand — pure fair skill test
-      </div>
+        {showOverPanel && <OverPanel view={view} />}
+      </CasinoMachine>
     </div>
   );
 }
@@ -612,7 +820,6 @@ function playBjOutcomeSfx(
 
 function MenuScreen(props: {
   menu: Menu;
-  setMenu: (m: Menu) => void;
   name: string;
   setName: (s: string) => void;
   joinCode: string;
@@ -625,7 +832,7 @@ function MenuScreen(props: {
   onHost: () => void;
   onJoin: () => void;
 }) {
-  const { menu, setMenu, name, setName, joinCode, setJoinCode, rounds, setRounds, games, setGames, status, onHost, onJoin } = props;
+  const { menu, name, setName, joinCode, setJoinCode, rounds, setRounds, games, setGames, status, onHost, onJoin } = props;
   return (
     <div className="mp-menu">
       <div className="mp-menu-title">TWO-PLAYER TOURNAMENT</div>
@@ -640,13 +847,8 @@ function MenuScreen(props: {
       </div>
 
       {menu === 'choose' && (
-        <div className="mp-menu-buttons">
-          <button className="btn btn-primary btn-big" onClick={() => { sfx.click(); setMenu('host'); }}>
-            HOST A ROOM
-          </button>
-          <button className="btn btn-big" onClick={() => { sfx.click(); setMenu('join'); }}>
-            JOIN WITH A CODE
-          </button>
+        <div className="mp-menu-hint">
+          Select <b>HOST ROOM</b> or <b>JOIN WITH CODE</b> on the console below to begin.
         </div>
       )}
 
@@ -655,7 +857,8 @@ function MenuScreen(props: {
           <label>
             your name
             <input value={name} maxLength={24} placeholder="Host"
-              onChange={(e) => setName(e.target.value)} />
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') onHost(); }} />
           </label>
           <label>
             rounds (40 hands each)
@@ -685,12 +888,6 @@ function MenuScreen(props: {
               ))}
             </div>
           </label>
-          <div className="mp-form-buttons">
-            <button className="btn btn-ghost" onClick={() => { sfx.click(); setMenu('choose'); }}>← back</button>
-            <button className="btn btn-primary btn-big" onClick={onHost} disabled={status === 'connecting'}>
-              CREATE ROOM
-            </button>
-          </div>
           <div className="mp-menu-hint">{GAME_LABEL[games]} · {rounds} round{rounds > 1 ? 's' : ''}</div>
         </div>
       )}
@@ -708,12 +905,6 @@ function MenuScreen(props: {
               onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
               onKeyDown={(e) => { if (e.key === 'Enter') onJoin(); }} />
           </label>
-          <div className="mp-form-buttons">
-            <button className="btn btn-ghost" onClick={() => { sfx.click(); setMenu('choose'); }}>← back</button>
-            <button className="btn btn-primary btn-big" onClick={onJoin} disabled={status === 'connecting'}>
-              JOIN ROOM
-            </button>
-          </div>
         </div>
       )}
 
@@ -752,17 +943,13 @@ function PlayerStrip({
 
 function LobbyPanel({
   view,
-  onStart,
   onCopy,
   copied,
 }: {
   view: MatchView;
-  onStart: () => void;
   onCopy: (text: string) => void;
   copied: boolean;
 }) {
-  const host = view.you === 0;
-  const bothIn = view.players.every((p) => p.connected);
   const shareUrl = `${location.origin}${location.pathname}?t=${view.roomId}`;
   return (
     <div className="mp-lobby">
@@ -786,13 +973,6 @@ function LobbyPanel({
         🏆 BANKROLL PRIZES: Winner +{fmt(view.config.rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND)} CR ·
         Runner-up +{fmt(Math.round(view.config.rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND * TOURNAMENT_LOSE_PRIZE_RATIO))} CR
       </div>
-      {host ? (
-        <button className="btn btn-primary btn-big" disabled={!bothIn} onClick={onStart}>
-          {bothIn ? 'START TOURNAMENT' : 'WAITING FOR PLAYER…'}
-        </button>
-      ) : (
-        <div className="mp-lobby-wait">waiting for the host to start…</div>
-      )}
     </div>
   );
 }
@@ -838,8 +1018,10 @@ function BjBoard({
 
   return (
     <div className="felt mp-felt">
-      <div className="felt-rule">
-        NATURAL BLACKJACK PAYS 3:1 · ANY 21 PAYS 2:1 · PLAYER WINS 21 PUSHES
+      <div className="felt-arc">
+        <div className="felt-rule">
+          NATURAL BLACKJACK PAYS 3:1 · ANY 21 PAYS 2:1 · PLAYER WINS 21 PUSHES
+        </div>
       </div>
       <div className={`dealer-area mp-dealer${reveal.revealing ? ' hand-active' : ''}`}>
         <div className="seat-label">DEALER{dealerActLabel}</div>
@@ -908,7 +1090,7 @@ function BjBoard({
         ))}
       </div>
 
-      <div className="message-bar">{message}</div>
+      <div className="crt-status-bar">{message}</div>
     </div>
   );
 }
@@ -952,15 +1134,18 @@ function JobBoard({
             : h.cards.map((c, i) => (
                 <button
                   key={`c-${handKey}-${p}-${i}-${c}`}
+                  type="button"
                   className={`vp-slot${isYou && held[i] ? ' vp-held' : ''}`}
                   disabled={isYou ? !job.canHold || job.youConfirmed : true}
                   onClick={() => isYou && onToggle(i)}
                   title={isYou ? `hold card ${i + 1}` : undefined}
                 >
-                  <CardView card={c} dealt={isYou} flipped={!isYou} />
                   {isYou && (
-                    <span className="vp-hold-label">{held[i] ? 'HELD' : `hold ${i + 1}`}</span>
+                    <span className={`vp-hold-pill${held[i] ? ' vp-hold-pill-on' : ''}`}>
+                      {held[i] ? 'HELD' : 'HOLD'}
+                    </span>
                   )}
+                  <CardView card={c} dealt={isYou} flipped={!isYou} />
                 </button>
               ))}
         </div>
@@ -986,14 +1171,14 @@ function JobBoard({
       </div>
       {row(you, false)}
 
-      <div className="message-bar">
+      <div className="crt-status-bar">
         {settled
-          ? 'hand settled — press READY for the next one'
+          ? 'HAND SETTLED — PRESS READY FOR NEXT HAND'
           : job.youConfirmed
             ? job.oppConfirmed
-              ? 'settling…'
-              : `waiting for ${view.players[opp].name} to confirm…`
-            : 'click cards (or keys 1–5) to hold, then confirm'}
+              ? 'SETTLING…'
+              : `WAITING FOR ${view.players[opp].name.toUpperCase()} TO CONFIRM…`
+            : 'CLICK CARDS OR PRESS HOLD 1–5, THEN CONFIRM HOLDS'}
       </div>
     </div>
   );
@@ -1010,11 +1195,12 @@ function SettlePanel({ view, onReady }: { view: MatchView; onReady: () => void }
       </div>
       {view.youReady ? (
         <div className="mp-lobby-wait">
-          {view.oppReady ? 'dealing…' : `waiting for ${view.players[1 - view.you].name}…`}
+          {view.oppReady ? 'DEALING…' : `WAITING FOR ${view.players[1 - view.you].name.toUpperCase()}…`}
         </div>
       ) : (
-        <button className="btn btn-primary btn-big" onClick={onReady}>
-          READY <span className="keycap btn-key">␣</span>
+        <button type="button" className="cab-btn cab-btn-hero cab-btn-deal" onClick={onReady}>
+          <span className="cab-btn-hero-main">READY</span>
+          <span className="keycap cab-btn-key">SPACE</span>
         </button>
       )}
     </div>
@@ -1028,14 +1214,15 @@ function SettleOverPanel({ view, onContinue }: { view: MatchView; onContinue: ()
       <div className={`mp-settle-net ${net > 0 ? 'mp-settle-win' : net < 0 ? 'mp-settle-loss' : ''}`}>
         {net > 0 ? `YOU WIN ${net} CR` : net < 0 ? `YOU LOSE ${-net} CR` : 'PUSH'}
       </div>
-      <button className="btn btn-primary btn-big" onClick={onContinue}>
-        VIEW FINAL RESULTS <span className="keycap btn-key">␣</span>
+      <button type="button" className="cab-btn cab-btn-hero cab-btn-deal" onClick={onContinue}>
+        <span className="cab-btn-hero-main">FINAL RESULTS</span>
+        <span className="keycap cab-btn-key">SPACE</span>
       </button>
     </div>
   );
 }
 
-function OverPanel({ view, onRestart }: { view: MatchView; onRestart: () => void }) {
+function OverPanel({ view }: { view: MatchView }) {
   const you = view.you;
   const draw = view.winner === null;
   const youWon = view.winner === you;
@@ -1069,13 +1256,6 @@ function OverPanel({ view, onRestart }: { view: MatchView; onRestart: () => void
           </div>
         ))}
       </div>
-      {view.you === 0 ? (
-        <button className="btn btn-primary btn-big" onClick={onRestart}>
-          PLAY AGAIN
-        </button>
-      ) : (
-        <div className="mp-lobby-wait">waiting for the host to restart…</div>
-      )}
     </div>
   );
 }

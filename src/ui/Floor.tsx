@@ -166,58 +166,129 @@ export default function Floor({
 
       {/* Casino Cabinets */}
       <div className="machines">
-        <button className="machine-cabinet bj-cabinet" onClick={onEnterBlackjack}>
+        <button type="button" className="machine-cabinet bj-cabinet" onClick={onEnterBlackjack}>
+          <span className="mini-candle" aria-hidden="true" />
           <span className="keycap cabinet-key">B</span>
-          <div className="cabinet-crown">★ SIGNATURE TABLE ★</div>
-          <div className="cabinet-screen">
+          <div className="cabinet-topbox">
+            <div className="cabinet-crown">★ SIGNATURE ELECTRONIC TABLE ★</div>
             <div className="cabinet-title">BENEVOLENT BLACKJACK</div>
-            <div className="cabinet-pays">NATURAL 3:1 · ANY 21 PAYS 2:1</div>
-            <div className="cabinet-subpays">PLAYER WINS PUSHES ON 21!</div>
-            <div className="cabinet-cards">
-              <span className="mini-card">A♠</span>
-              <span className="mini-card mini-red">K♥</span>
-            </div>
           </div>
-          <div className="cabinet-plaque">2 decks · S17 · DAS · late surrender · deep penetration</div>
-          <div className="cabinet-odds">player edge ≈ +15.3% with basic strategy</div>
-        </button>
-
-        <button className="machine-cabinet vp-cabinet-select" onClick={onEnterVideoPoker}>
-          <span className="keycap cabinet-key">V</span>
-          <div className="cabinet-crown">★ SUPER-BOOSTED PAYS ★</div>
-          <div className="cabinet-screen">
-            <div className="cabinet-title">JACKS OR BETTER</div>
-            <div className="cabinet-pays">2P 3× · TRIPS 4× · ST 5× · FL 9× · FH 12×</div>
-            <div className="cabinet-subpays">ROYAL 800×/COIN AT MAX · 1/2/5 CR DENOM</div>
-            <div className="cabinet-cards">
-              <span className="mini-card mini-red">J♥</span>
-              <span className="mini-card">J♠</span>
-              <span className="mini-card mini-red">A♦</span>
-            </div>
-          </div>
-          <div className="cabinet-plaque">smooth low-variance wins · generous mid-tier payouts</div>
-          <div className="cabinet-odds">return ≈ 127.7% with simple strategy</div>
-        </button>
-
-        {canTournament && (
-          <button className="machine-cabinet mp-cabinet" onClick={onEnterTournament}>
-            <span className="keycap cabinet-key">T</span>
-            <div className="cabinet-crown">★ BANKROLL PRIZES ★</div>
+          <div className="cabinet-bezel">
             <div className="cabinet-screen">
-              <div className="cabinet-title">2P TOURNAMENT</div>
-              <div className="cabinet-pays">
-                WIN +{TOURNAMENT_WIN_PRIZE_PER_ROUND} CR/RD · 2ND +
-                {Math.round(TOURNAMENT_WIN_PRIZE_PER_ROUND * 0.5)} CR/RD
-              </div>
-              <div className="cabinet-subpays">DUPLICATE DECK · CREDITS ADDED TO BANKROLL</div>
+              <div className="cabinet-pays">NATURAL 3:1 · ANY 21 PAYS 2:1</div>
+              <div className="cabinet-subpays">PLAYER WINS PUSHES ON 21!</div>
               <div className="cabinet-cards">
                 <span className="mini-card">A♠</span>
                 <span className="mini-card mini-red">K♥</span>
-                <span className="mini-card">J♦</span>
+              </div>
+              <div className="mini-screen-led" aria-hidden="true">
+                <span>SHOE 2D</span>
+                <span>S17 · DAS</span>
+                <span className="mini-led-hi">+15.3%</span>
               </div>
             </div>
-            <div className="cabinet-plaque">blackjack + jacks or better · 40 hands per round</div>
-            <div className="cabinet-odds">both players earn bankroll rewards!</div>
+          </div>
+          <div className="mini-deck" aria-hidden="true">
+            <span className="mini-deck-btn mini-btn-blue" />
+            <span className="mini-deck-btn mini-btn-gold" />
+            <span className="mini-deck-btn mini-btn-red" />
+            <span className="mini-deck-btn mini-btn-deal" />
+          </div>
+          <div className="mini-cabinet-base">
+            <div className="cabinet-plaque">2 decks · S17 · DAS · late surrender · deep penetration</div>
+            <div className="cabinet-odds">player edge ≈ +15.3% with basic strategy</div>
+            <div className="mini-coin-chute" aria-hidden="true">
+              <span className="mini-tito-led" />
+              <span className="mini-chute-lip" />
+              <span className="mini-tito-arrows">▸▸</span>
+            </div>
+          </div>
+        </button>
+
+        <button type="button" className="machine-cabinet vp-cabinet-select" onClick={onEnterVideoPoker}>
+          <span className="mini-candle" aria-hidden="true" />
+          <span className="keycap cabinet-key">V</span>
+          <div className="cabinet-topbox">
+            <div className="cabinet-crown">★ SUPER-BOOSTED VIDEO POKER ★</div>
+            <div className="cabinet-title">JACKS OR BETTER</div>
+          </div>
+          <div className="cabinet-bezel">
+            <div className="cabinet-screen">
+              <div className="cabinet-pays">2P 3× · TRIPS 4× · ST 5× · FL 9× · FH 12×</div>
+              <div className="cabinet-subpays">ROYAL 800×/COIN AT MAX · 1/2/5 CR</div>
+              <div className="cabinet-cards">
+                <span className="mini-card mini-red">J♥</span>
+                <span className="mini-card">J♠</span>
+                <span className="mini-card mini-red">A♦</span>
+              </div>
+              <div className="mini-screen-led" aria-hidden="true">
+                <span>1/2/5 CR</span>
+                <span>MAX 5</span>
+                <span className="mini-led-hi">127.7%</span>
+              </div>
+            </div>
+          </div>
+          <div className="mini-deck" aria-hidden="true">
+            <span className="mini-deck-btn mini-btn-hold" />
+            <span className="mini-deck-btn mini-btn-hold" />
+            <span className="mini-deck-btn mini-btn-hold" />
+            <span className="mini-deck-btn mini-btn-hold" />
+            <span className="mini-deck-btn mini-btn-hold" />
+            <span className="mini-deck-btn mini-btn-deal" />
+          </div>
+          <div className="mini-cabinet-base">
+            <div className="cabinet-plaque">smooth low-variance wins · generous mid-tier payouts</div>
+            <div className="cabinet-odds">return ≈ 127.7% with simple strategy</div>
+            <div className="mini-coin-chute" aria-hidden="true">
+              <span className="mini-tito-led" />
+              <span className="mini-chute-lip" />
+              <span className="mini-tito-arrows">▸▸</span>
+            </div>
+          </div>
+        </button>
+
+        {canTournament && (
+          <button type="button" className="machine-cabinet mp-cabinet" onClick={onEnterTournament}>
+            <span className="mini-candle mini-candle-link" aria-hidden="true" />
+            <span className="keycap cabinet-key">T</span>
+            <div className="cabinet-topbox">
+              <div className="cabinet-crown">★ LINKED BANKROLL PRIZES ★</div>
+              <div className="cabinet-title">2P TOURNAMENT</div>
+            </div>
+            <div className="cabinet-bezel">
+              <div className="cabinet-screen">
+                <div className="cabinet-pays">
+                  WIN +{TOURNAMENT_WIN_PRIZE_PER_ROUND} CR/RD · 2ND +
+                  {Math.round(TOURNAMENT_WIN_PRIZE_PER_ROUND * 0.5)} CR/RD
+                </div>
+                <div className="cabinet-subpays">DUPLICATE DECK · CREDITS TO BANKROLL</div>
+                <div className="cabinet-cards">
+                  <span className="mini-card">A♠</span>
+                  <span className="mini-card mini-red">K♥</span>
+                  <span className="mini-card">J♦</span>
+                </div>
+                <div className="mini-screen-led" aria-hidden="true">
+                  <span>LINK 2P</span>
+                  <span>40 H/RD</span>
+                  <span className="mini-led-hi">LIVE</span>
+                </div>
+              </div>
+            </div>
+            <div className="mini-deck" aria-hidden="true">
+              <span className="mini-deck-btn mini-btn-blue" />
+              <span className="mini-deck-btn mini-btn-blue" />
+              <span className="mini-deck-btn mini-btn-gold" />
+              <span className="mini-deck-btn mini-btn-deal" />
+            </div>
+            <div className="mini-cabinet-base">
+              <div className="cabinet-plaque">blackjack + jacks or better · 40 hands per round</div>
+              <div className="cabinet-odds">both players earn bankroll rewards!</div>
+              <div className="mini-coin-chute" aria-hidden="true">
+                <span className="mini-tito-led" />
+                <span className="mini-chute-lip" />
+                <span className="mini-tito-arrows">▸▸</span>
+              </div>
+            </div>
           </button>
         )}
       </div>

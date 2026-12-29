@@ -1,10 +1,11 @@
 /**
- * Benevolent Jacks or Better — boosted low/mid paytable for smooth, positive
- * intermittent rewards (~127.7% theoretical return with simple strategy):
+ * Benevolent Jacks or Better — Vegas IGT-inspired Video Poker cabinet.
+ * Boosted low/mid paytable (~127.7% theoretical return with simple strategy):
  *   JoB 1× · Two Pair 3× · Trips 4× · Straight 5× · Flush 9× · Full House 12×
  *   Quads 25× · Straight Flush 50× · Royal Flush 250× (800× at 5 coins)
  *
- * Includes classic glowing Vegas paytable grid + 1 / 2 / 5 CR coin denomination.
+ * Includes glowing CRT paytable matrix, attract-mode Royal Flush, digital LED
+ * credit meters, touchscreen + physical 5-button HOLD deck, and 1/2/5 CR denom.
  */
 import { useRef, useState } from 'react';
 import { mulberry32 } from '../core/rng';
@@ -19,6 +20,7 @@ import {
 import { describeHold, recommendHolds } from '../core/videopoker/strategy';
 import { MachineProps } from './types';
 import CardView from './Card';
+import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
 import useHotkeys from './useHotkeys';
 import { sfx } from './sfx';
@@ -26,6 +28,9 @@ import { fmt } from './persist';
 
 const TABLE = JOB_BENEVOLENT;
 const DENOMS = [1, 2, 5] as const;
+
+/** Attract-mode Royal Flush of Hearts (10♥ J♥ Q♥ K♥ A♥) before first deal. */
+const ATTRACT_ROYAL = [34, 38, 42, 46, 50];
 
 const PAY_ROWS: Array<{ rank: Exclude<HandRank, 'highCard'>; label: string; boosted?: boolean }> = [
   { rank: 'royalFlush', label: 'ROYAL FLUSH' },
@@ -54,6 +59,7 @@ const HAND_TITLE: Record<HandRank, string> = {
 
 export default function VideoPoker({
   bankroll,
+  screenName,
   adjust,
   recordPlay,
   celebrate,
@@ -67,7 +73,7 @@ export default function VideoPoker({
   const [denom, setDenom] = useState<number>(1);
   const [activeDenom, setActiveDenom] = useState<number>(1);
   const [message, setMessage] = useState(
-    'Two Pair pays 3× · Trips 4× · Straight 5× · Flush 9× · Full House 12×!',
+    'SUPER-BOOSTED PAYS · 2P 3× · TRIPS 4× · ST 5× · FL 9× · FH 12×',
   );
   const [showPlaque, setShowPlaque] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
@@ -90,7 +96,7 @@ export default function VideoPoker({
     setMessage(
       settings.advisor && st.phase === 'draw'
         ? `Advisor suggests: ${describeHold(st.initial)}`
-        : 'Select cards to HOLD, then press DRAW!',
+        : 'SELECT CARDS TO HOLD, THEN PRESS DRAW',
     );
     rerender();
   }
@@ -148,8 +154,8 @@ export default function VideoPoker({
 
     setMessage(
       payoutCredits > 0
-        ? `${HAND_TITLE[result.hand]} — pays ${fmt(payoutCredits)} CR (${netCredits >= 0 ? '+' : ''}${fmt(netCredits)} net)${rec.blockEnded ? ' · rebate block closed' : ''}`
-        : `No paying hand — −${fmt(result.coins * d)} CR${rec.blockEnded ? ' · rebate block closed' : ''}`,
+        ? `${HAND_TITLE[result.hand]} — PAID ${fmt(payoutCredits)} CR (${netCredits >= 0 ? '+' : ''}${fmt(netCredits)} NET)${rec.blockEnded ? ' · REBATE CLOSED' : ''}`
+        : `GAME OVER — NO PAYING HAND (−${fmt(result.coins * d)} CR)${rec.blockEnded ? ' · REBATE CLOSED' : ''}`,
     );
     // Keep next deal immediately playable if bankroll dipped below current coins × denom
     const nextBankroll = Math.max(
@@ -173,6 +179,9 @@ export default function VideoPoker({
     st.phase === 'settled' && st.finalClass && st.finalClass.hand !== 'highCard'
       ? st.finalClass.parts
       : [];
+  const lastPaid =
+    st.phase === 'settled' && st.result && st.result.payout > 0 ? st.result.payout * activeDenom : 0;
+  const isWin = lastPaid > 0;
 
   function primaryAction() {
     if (st.phase === 'draw') doDraw();
@@ -188,12 +197,21 @@ export default function VideoPoker({
   }
 
   function selectDenom(d: number) {
-    if (st.phase === 'draw') return;
+    if (st.phase === 'draw' || d > bankroll) return;
     sfx.chip();
     setDenom(d);
     if (coins * d > bankroll && bankroll >= d) {
       setCoins(Math.max(1, Math.min(TABLE.maxCoins, Math.floor(bankroll / d))));
     }
+  }
+
+  function cycleDenom() {
+    if (st.phase === 'draw') return;
+    const avail = DENOMS.filter((d) => d <= bankroll);
+    if (avail.length <= 1) return;
+    const idx = avail.indexOf(denom as (typeof DENOMS)[number]);
+    const next = avail[(idx + 1) % avail.length];
+    selectDenom(next);
   }
 
   useHotkeys(
@@ -217,173 +235,227 @@ export default function VideoPoker({
         },
   );
 
-  return (
-    <div className="table-page">
-      <div className="table-topbar">
-        <button className="btn btn-ghost" onClick={onExit}>
-          ← FLOOR
-        </button>
-        <div className="machine-name">BENEVOLENT JACKS OR BETTER</div>
-        <div className="topbar-right">
-          <button className="btn btn-ghost" onClick={() => setShowPlaque(true)}>
-            PAYTABLE
-          </button>
-        </div>
+  const deck = (
+    <div className="vp-deck">
+      {/* Row 1: 5 Physical Illuminated Vegas HOLD Buttons aligned beneath cards */}
+      <div className="vp-hold-deck" role="group" aria-label="Card hold buttons">
+        {[0, 1, 2, 3, 4].map((i) => {
+          const isHeld = st.phase === 'draw' && st.held[i];
+          const isSuggested = suggested.includes(i) && st.phase === 'draw';
+          return (
+            <button
+              key={i}
+              type="button"
+              className={`cab-btn cab-btn-hold${isHeld ? ' cab-btn-hold-on' : ''}${
+                st.phase === 'draw' ? ' cab-btn-hold-ready' : ''
+              }${isSuggested ? ' cab-btn-advised' : ''}`}
+              disabled={st.phase !== 'draw'}
+              onClick={() => doToggle(i)}
+            >
+              <span className="cab-btn-label">{isHeld ? 'HELD' : 'HOLD'}</span>
+              <span className="keycap cab-btn-key">{i + 1}</span>
+            </button>
+          );
+        })}
       </div>
 
-      <div className="vp-cabinet">
-        <div className="vp-screen">
-          {/* Authentic Illuminated Vegas Paytable Matrix */}
-          <div className="vp-matrix-wrap">
-            <table className="vp-matrix">
-              <thead>
-                <tr>
-                  <th className="vp-m-hand">
-                    HAND <span className="vp-coin-word">({displayDenom} CR/COIN)</span>
-                  </th>
-                  {[1, 2, 3, 4, 5].map((c) => (
-                    <th key={c} className={displayCoins === c ? 'vp-m-col-on' : undefined}>
-                      {c}
-                      <span className="vp-coin-word"> {c === 1 ? 'COIN' : 'COINS'}</span>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {PAY_ROWS.map((row) => {
-                  const isWinRow = winningRank === row.rank;
-                  return (
-                    <tr
-                      key={row.rank}
-                      className={`${row.boosted ? 'vp-m-boosted' : ''}${
-                        isWinRow ? ' vp-m-winrow' : ''
-                      }`}
-                    >
-                      <td className="vp-m-hand">{row.label}</td>
-                      {[1, 2, 3, 4, 5].map((c) => (
-                        <td
-                          key={c}
-                          className={`${displayCoins === c ? 'vp-m-col-on' : ''}${
-                            row.rank === 'royalFlush' && c === 5 ? ' vp-m-royal-max' : ''
-                          }`}
-                        >
-                          {fmt(payoutFor(TABLE, row.rank, c) * displayDenom)}
-                        </td>
-                      ))}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="vp-cards">
-            {st.initial.length === 5 ? (
-              st.hand.map((c, i) => {
-                const isDrawn = st.drawn.includes(c) && st.phase === 'settled';
-                const isWinCard = winningParts.includes(i);
-                return (
-                  <button
-                    key={`${handNoRef.current}-${i}`}
-                    className={`vp-slot${st.held[i] ? ' vp-held' : ''}${
-                      suggested.includes(i) && st.phase === 'draw' ? ' vp-suggested' : ''
-                    }${isDrawn ? ' vp-new' : ''}`}
-                    onClick={() => doToggle(i)}
-                    disabled={st.phase !== 'draw'}
-                  >
-                    <span className={`vp-hold-pill${st.held[i] ? ' vp-hold-pill-on' : ''}`}>
-                      {st.held[i] ? '★ HELD ★' : st.phase === 'draw' ? 'HOLD' : ''}
-                    </span>
-                    <CardView
-                      card={c}
-                      dealt={st.phase !== 'betting'}
-                      highlight={isWinCard}
-                    />
-                    {st.phase === 'draw' && (
-                      <span className="vp-slot-key">
-                        <span className="keycap">{i + 1}</span>
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            ) : (
-              <div className="vp-idle">
-                <div className="vp-idle-title">BENEVOLENT JACKS OR BETTER</div>
-                <div className="vp-idle-sub">
-                  2P 3× · TRIPS 4× · STRAIGHT 5× · FLUSH 9× · FULL HOUSE 12× · 127.7% RETURN
-                </div>
-                <div className="vp-idle-sub">PRESS SPACE OR CLICK DEAL TO BEGIN</div>
-              </div>
-            )}
-          </div>
-
-          <div className="message-bar">{message}</div>
-          {flash && <div className="rebate-flash">{flash}</div>}
-        </div>
-
-        <div className="vp-controls">
-          <div className="vp-bet-group">
-            <div className="denom-tray" aria-label="Coin denomination">
-              <span className="tray-label">DENOM</span>
-              {DENOMS.map((d) => (
-                <button
-                  key={d}
-                  className={`btn btn-small denom-btn${denom === d ? ' btn-primary' : ''}`}
-                  disabled={st.phase === 'draw' || d > bankroll}
-                  onClick={() => selectDenom(d)}
-                >
-                  {d} CR
-                </button>
-              ))}
-            </div>
-
-            <div className="coin-tray">
-              <span className="tray-label">COINS</span>
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  className={`chip coin-chip${coins === n ? ' chip-on' : ''}`}
-                  disabled={st.phase === 'draw' || n * denom > bankroll}
-                  onClick={() => {
-                    sfx.click();
-                    setCoins(n);
-                  }}
-                >
-                  {n}
-                  <span className="keycap chip-key">{n}</span>
-                </button>
-              ))}
+      {/* Row 2: Denom + Coins + Bet Max + Giant Glowing DEAL / DRAW */}
+      <div className="vp-deck-main">
+        <div className="vp-bet-group">
+          <div className="denom-tray" aria-label="Coin denomination">
+            <span className="tray-label">DENOM</span>
+            {DENOMS.map((d) => (
               <button
-                className="btn btn-small"
-                disabled={st.phase === 'draw' || TABLE.maxCoins * denom > bankroll}
+                key={d}
+                type="button"
+                className={`cab-btn cab-btn-sm cab-btn-denom${denom === d ? ' cab-btn-denom-on' : ''}`}
+                disabled={st.phase === 'draw' || d > bankroll}
+                onClick={() => selectDenom(d)}
+              >
+                {d} CR
+              </button>
+            ))}
+          </div>
+
+          <div className="coin-tray" aria-label="Coins per hand">
+            <span className="tray-label">BET</span>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <button
+                key={n}
+                type="button"
+                className={`cab-btn cab-btn-coin${coins === n ? ' cab-btn-coin-on' : ''}`}
+                disabled={st.phase === 'draw' || n * denom > bankroll}
                 onClick={() => {
-                  sfx.chip();
-                  setCoins(TABLE.maxCoins);
+                  sfx.click();
+                  setCoins(n);
                 }}
               >
-                MAX <span className="keycap btn-key">M</span>
+                {n}
               </button>
-            </div>
-          </div>
-
-          {st.phase === 'draw' ? (
-            <button className="btn btn-primary btn-big vp-action-btn" onClick={doDraw}>
-              DRAW
-              <span className="keycap btn-key">SPACE</span>
-            </button>
-          ) : (
+            ))}
             <button
-              className="btn btn-primary btn-big vp-action-btn"
-              disabled={currentBet > bankroll || effectiveCoins < 1}
-              onClick={doDeal}
+              type="button"
+              className="cab-btn cab-btn-sm cab-btn-gold"
+              disabled={st.phase === 'draw' || TABLE.maxCoins * denom > bankroll}
+              onClick={() => {
+                sfx.chip();
+                setCoins(TABLE.maxCoins);
+              }}
             >
-              DEAL · {fmt(currentBet)} CR
-              <span className="keycap btn-key">SPACE</span>
+              BET MAX <span className="keycap cab-btn-key">M</span>
             </button>
+          </div>
+        </div>
+
+        {st.phase === 'draw' ? (
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal vp-action-btn"
+            onClick={doDraw}
+          >
+            <span className="cab-btn-hero-main">DRAW</span>
+            <span className="keycap cab-btn-key">SPACE</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal vp-action-btn"
+            disabled={currentBet > bankroll || effectiveCoins < 1}
+            onClick={doDeal}
+          >
+            <span className="cab-btn-hero-main">DEAL</span>
+            <span className="cab-btn-hero-sub">{fmt(currentBet)} CR</span>
+            <span className="keycap cab-btn-key">SPACE</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="table-page">
+      <CasinoMachine
+        variant="vp"
+        title="BENEVOLENT JACKS OR BETTER"
+        subtitle="SUPER-BOOSTED 12/9/5/4/3 PAYS · 800× ROYAL MAX · 127.7% +EV"
+        onExit={onExit}
+        onOpenPlaque={() => setShowPlaque(true)}
+        plaqueLabel="SEE PAYS"
+        winActive={isWin}
+        screenName={screenName}
+        machineSerial="BCC-GK-800"
+        meters={{
+          win: lastPaid,
+          winLabel: 'PAID',
+          bet: displayCoins * displayDenom,
+          betLabel: 'BET',
+          credits: bankroll,
+          creditsLabel: 'CREDITS',
+          rightSlot: (
+            <button
+              type="button"
+              className="vp-denom-sticker"
+              disabled={st.phase === 'draw'}
+              onClick={cycleDenom}
+              title="Click to cycle denomination (1 / 2 / 5 CR)"
+            >
+              <span className="vp-denom-sticker-num">{displayDenom}</span>
+              <span className="vp-denom-sticker-unit">CR</span>
+            </button>
+          ),
+        }}
+        deck={deck}
+      >
+        {/* Authentic Illuminated Vegas CRT Paytable Matrix */}
+        <div className="vp-matrix-wrap">
+          <table className="vp-matrix">
+            <thead>
+              <tr>
+                <th className="vp-m-hand">
+                  PAYS <span className="vp-coin-word">({displayDenom} CR/COIN)</span>
+                </th>
+                {[1, 2, 3, 4, 5].map((c) => (
+                  <th key={c} className={displayCoins === c ? 'vp-m-col-on' : undefined}>
+                    {c}
+                    <span className="vp-coin-word"> {c === 1 ? 'COIN' : 'COINS'}</span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {PAY_ROWS.map((row) => {
+                const isWinRow = winningRank === row.rank;
+                return (
+                  <tr
+                    key={row.rank}
+                    className={`${row.boosted ? 'vp-m-boosted' : ''}${
+                      isWinRow ? ' vp-m-winrow' : ''
+                    }`}
+                  >
+                    <td className="vp-m-hand">{row.label}</td>
+                    {[1, 2, 3, 4, 5].map((c) => (
+                      <td
+                        key={c}
+                        className={`${displayCoins === c ? 'vp-m-col-on' : ''}${
+                          row.rank === 'royalFlush' && c === 5 ? ' vp-m-royal-max' : ''
+                        }`}
+                      >
+                        {fmt(payoutFor(TABLE, row.rank, c) * displayDenom)}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* CRT Card Display Area (Active Hand or Vegas Attract-Mode Royal Flush) */}
+        <div className="vp-cards">
+          {st.initial.length === 5 ? (
+            st.hand.map((c, i) => {
+              const isDrawn = st.drawn.includes(c) && st.phase === 'settled';
+              const isWinCard = winningParts.includes(i);
+              return (
+                <button
+                  key={`${handNoRef.current}-${i}`}
+                  type="button"
+                  className={`vp-slot${st.held[i] ? ' vp-held' : ''}${
+                    suggested.includes(i) && st.phase === 'draw' ? ' vp-suggested' : ''
+                  }${isDrawn ? ' vp-new' : ''}`}
+                  onClick={() => doToggle(i)}
+                  disabled={st.phase !== 'draw'}
+                >
+                  <span className={`vp-hold-pill${st.held[i] ? ' vp-hold-pill-on' : ''}`}>
+                    {st.held[i] ? 'HELD' : st.phase === 'draw' ? 'HOLD' : ''}
+                  </span>
+                  <CardView
+                    card={c}
+                    dealt={st.phase !== 'betting'}
+                    highlight={isWinCard}
+                  />
+                </button>
+              );
+            })
+          ) : (
+            <div className="vp-attract">
+              <div className="vp-attract-banner">★ ROYAL FLUSH PAYS 800× AT MAX BET ★</div>
+              <div className="vp-attract-cards" aria-hidden="true">
+                {ATTRACT_ROYAL.map((card, i) => (
+                  <div key={card} className="vp-attract-slot" style={{ animationDelay: `${i * 0.08}s` }}>
+                    <CardView card={card} highlight />
+                  </div>
+                ))}
+              </div>
+              <div className="vp-attract-prompt">PRESS DEAL OR SPACE TO PLAY</div>
+            </div>
           )}
         </div>
-      </div>
+
+        {/* Classic CRT Status Readout Strip */}
+        <div className={`crt-status-bar${isWin ? ' crt-status-win' : ''}`}>{message}</div>
+        {flash && <div className="rebate-flash">{flash}</div>}
+      </CasinoMachine>
 
       {showPlaque && (
         <PaytablePlaque

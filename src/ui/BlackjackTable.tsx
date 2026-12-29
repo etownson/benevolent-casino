@@ -1,6 +1,7 @@
 /**
- * Benevolent Blackjack — 2-deck shoe, Natural BJ pays 3:1, any 21 pays 2:1,
- * player wins pushes on 21, S17, DAS, late surrender, insurance, deep penetration.
+ * Benevolent Blackjack — Electronic Vegas Video Blackjack Cabinet.
+ * 2-deck shoe, Natural BJ pays 3:1, any 21 pays 2:1, player wins pushes on 21,
+ * S17, DAS, late surrender, insurance, deep penetration (~+15.3% player edge).
  */
 import { useEffect, useRef, useState } from 'react';
 import { Card } from '../core/cards';
@@ -25,6 +26,7 @@ import {
 import { basicStrategy } from '../core/blackjack/strategy';
 import { MachineProps } from './types';
 import CardView from './Card';
+import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
 import useHotkeys from './useHotkeys';
 import { sfx } from './sfx';
@@ -46,6 +48,14 @@ const ACTION_KEY: Record<BlackjackAction, string> = {
   double: 'D',
   split: 'P',
   surrender: 'R',
+};
+
+const ACTION_BTN_CLASS: Record<BlackjackAction, string> = {
+  hit: 'cab-btn-deal',
+  stand: 'cab-btn-blue',
+  double: 'cab-btn-gold',
+  split: 'cab-btn-violet',
+  surrender: 'cab-btn-red',
 };
 
 /** Avoid "-0.0" on the count mirror. */
@@ -71,10 +81,12 @@ export default function BlackjackTable({
   const [bet, setBet] = useState(() => Math.min(10, Math.max(1, Math.floor(bankroll))));
   const [insurancePrompt, setInsurancePrompt] = useState(false);
   const [message, setMessage] = useState(
-    'Natural Blackjack pays 3:1 · Any 21 pays 2:1 · Player wins 21 pushes!',
+    'NATURAL BLACKJACK PAYS 3:1 · ANY 21 PAYS 2:1 · PLAYER WINS 21 PUSHES',
   );
   const [showPlaque, setShowPlaque] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  const [lastPaid, setLastPaid] = useState(0);
+  const [lastWon, setLastWon] = useState(false);
   const roundNo = useRef(0);
   const deductedRef = useRef(0);
   const autoStandTimerRef = useRef<number | null>(null);
@@ -115,6 +127,9 @@ export default function BlackjackTable({
   function finalizeRound() {
     const st = stRef.current!;
     const net = roundNet(st);
+    const paid = Math.max(0, Math.round((net + deductedRef.current) * 10) / 10);
+    setLastPaid(paid);
+    setLastWon(net > 0);
     adjust(net + deductedRef.current);
     const rec = recordPlay(net);
     if (rec.blockEnded && rec.refund > 0) {
@@ -158,7 +173,7 @@ export default function BlackjackTable({
 
     const detail = st.lastEvent?.type === 'settle' ? st.lastEvent.detail.join(' · ') : '';
     setMessage(
-      `${detail} — ${net >= 0 ? '+' : ''}${fmt(net)} credits${rec.blockEnded ? ' (rebate block closed)' : ''}`,
+      `${detail} — ${net >= 0 ? '+' : ''}${fmt(net)} CR${rec.blockEnded ? ' (REBATE CLOSED)' : ''}`,
     );
     rerender();
   }
@@ -166,6 +181,8 @@ export default function BlackjackTable({
   function doDeal() {
     if (bet < 1 || bet > bankroll || st.phase === 'player') return;
     sfx.chip();
+    setLastPaid(0);
+    setLastWon(false);
     adjust(-bet);
     deductedRef.current = bet;
     roundNo.current += 1;
@@ -173,7 +190,7 @@ export default function BlackjackTable({
     sfx.deal();
     setInsurancePrompt(false);
     if (dealerShowsAce(st)) {
-      setMessage('Dealer shows an Ace — insurance?');
+      setMessage('DEALER SHOWS AN ACE — INSURANCE PAYS 2:1');
       setInsurancePrompt(true);
     } else {
       afterDeal(false);
@@ -195,14 +212,14 @@ export default function BlackjackTable({
     if (r.dealerBlackjack) {
       setMessage(
         r.playerBlackjack
-          ? 'Both have Blackjack — YOU WIN THE 21 PUSH AT 3:1!'
-          : 'Dealer has blackjack.',
+          ? 'BOTH HAVE BLACKJACK — YOU WIN THE 21 PUSH AT 3:1!'
+          : 'DEALER HAS BLACKJACK.',
       );
       finalizeRound();
       return;
     }
     if (r.playerBlackjack) {
-      setMessage('NATURAL BLACKJACK! Paying 3:1…');
+      setMessage('NATURAL BLACKJACK! PAYING 3:1…');
       rerender();
       if (autoStandTimerRef.current !== null) window.clearTimeout(autoStandTimerRef.current);
       autoStandTimerRef.current = window.setTimeout(() => {
@@ -214,7 +231,7 @@ export default function BlackjackTable({
       }, settings.turbo ? 220 : 620);
       return;
     }
-    setMessage('Your move.');
+    setMessage('YOUR MOVE — HIT, STAND, DOUBLE, SPLIT OR SURRENDER');
     rerender();
   }
 
@@ -235,7 +252,7 @@ export default function BlackjackTable({
     act(st, action);
     if (stRef.current!.phase === 'settling') finalizeRound();
     else {
-      setMessage('Your move.');
+      setMessage('YOUR MOVE.');
       rerender();
     }
   }
@@ -251,8 +268,9 @@ export default function BlackjackTable({
     st.peeked = false;
     st.dealerBlackjack = false;
     st.lastEvent = null;
+    setLastWon(false);
     setBet((cur) => (bankroll >= 1 ? Math.max(1, Math.min(cur, Math.floor(bankroll))) : cur));
-    setMessage('Place your bet — hit 21 for 2:1 or Natural Blackjack for 3:1!');
+    setMessage('SELECT CHIP DENOMINATION & PRESS DEAL');
     rerender();
   }
 
@@ -281,7 +299,14 @@ export default function BlackjackTable({
     st.phase !== 'betting' && st.dealerUp !== null
       ? handValue({ cards: dealerVisibleCards })
       : null;
-  const shoePct = Math.round((st.shoe.length / 104) * 100);
+  const shoeCards = st.shoe.length || 104;
+  const shoePct = Math.round((shoeCards / 104) * 100);
+  const discardPct = Math.max(4, Math.min(96, 100 - shoePct));
+  const activeBetTotal =
+    st.phase === 'betting'
+      ? bet
+      : st.playerHands.reduce((s, h) => s + h.bet, 0) || deductedRef.current || bet;
+  const chipClass = CHIPS.includes(bet) ? `chip-v${bet}` : 'chip-v10';
 
   function primaryAction() {
     if (insurancePrompt) return;
@@ -318,146 +343,17 @@ export default function BlackjackTable({
         },
   );
 
-  return (
-    <div className="table-page">
-      <div className="table-topbar">
-        <button className="btn btn-ghost" onClick={onExit}>
-          ← FLOOR
-        </button>
-        <div className="machine-name">BENEVOLENT BLACKJACK · 3:1 / 2:1</div>
-        <div className="topbar-right">
-          {settings.countMirror && st.phase !== 'betting' && (
-            <span className="count-mirror" title="Hi-Lo running / true count">
-              RC {countRef.current.counter.running} · TC{' '}
-              {formatTrue(countRef.current.counter.trueCount(st.shoe.length / 2))}
-            </span>
-          )}
-          <button className="btn btn-ghost" onClick={() => setShowPlaque(true)}>
-            PAYTABLE
-          </button>
-        </div>
-      </div>
-
-      <div className="felt">
-        <div className="felt-arc">
-          <div className="felt-rule">
-            NATURAL BLACKJACK PAYS 3 TO 1 · ANY 21 PAYS 2 TO 1 · PLAYER WINS 21 PUSHES
-          </div>
-          <div className="felt-rule-sub">DEALER MUST STAND ON ALL 17s · DOUBLE AFTER SPLIT</div>
-        </div>
-
-        <div className="dealer-area">
-          <div className="seat-label">DEALER</div>
-          <div className="cards-row">
-            {dealerVisibleCards.map((c, i) => (
-              <CardView key={`d-${roundNo.current}-${i}`} card={c} dealt />
-            ))}
-            {st.phase !== 'betting' && st.dealerHole !== null && st.phase !== 'settling' && (
-              <CardView faceDown dealt />
-            )}
-          </div>
-          {dealerTotal && (
-            <div className="hand-total">
-              {dealerTotal.total}
-              {dealerTotal.soft ? ' soft' : ''}
-            </div>
-          )}
-        </div>
-
-        <div className="players-area">
-          {st.playerHands.length === 0 ? (
-            <div className="bj-idle-seat">
-              <div className="seat-label">{(screenName || 'PLAYER').toUpperCase()}</div>
-              <div className="bet-circle">
-                <span className="bet-circle-amt">{fmt(bet)}</span>
-                <span className="bet-circle-unit">CR</span>
-              </div>
-            </div>
-          ) : (
-            st.playerHands.map((h, i) => {
-              const hv = handValue(h);
-              const active = st.phase === 'player' && i === st.activeHand;
-              const isWin = h.result === 'win' || h.result === 'blackjack';
-              const isTwentyOne = h.result === 'win' && hv.total === 21;
-              const badgeText =
-                h.result === 'blackjack'
-                  ? 'BLACKJACK · 3:1'
-                  : isTwentyOne
-                    ? '21 · 2:1'
-                    : h.result;
-              return (
-                <div
-                  key={i}
-                  className={`player-hand${active ? ' hand-active' : ''}${
-                    isWin ? ' hand-winner' : ''
-                  }`}
-                >
-                  <div className="seat-label">
-                    {(screenName || 'PLAYER').toUpperCase()}
-                    {st.playerHands.length > 1 ? ` · HAND ${i + 1}` : ''}
-                  </div>
-                  <div className="cards-row">
-                    {h.cards.map((c, j) => (
-                      <CardView
-                        key={`p-${roundNo.current}-${i}-${j}`}
-                        card={c}
-                        dealt
-                        highlight={isWin}
-                      />
-                    ))}
-                  </div>
-                  <div className="hand-meta">
-                    <span className="hand-total">
-                      {hv.total}
-                      {hv.soft ? ' soft' : ''}
-                    </span>
-                    <span className="hand-bet">{fmt(h.bet)} cr</span>
-                    {badgeText && (
-                      <span
-                        className={`hand-result res-${h.result}${
-                          isTwentyOne ? ' res-twentyone' : ''
-                        }`}
-                      >
-                        {badgeText}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        <div className="message-bar">{message}</div>
-
-        {flash && <div className="rebate-flash">{flash}</div>}
-
-        {insurancePrompt && (
-          <div className="insurance-prompt">
-            <span>Insurance? (pays 2:1 — costs {fmt(Math.floor(bet / 2))} CR)</span>
-            <button
-              className="btn btn-primary"
-              disabled={bankroll < Math.floor(bet / 2) || Math.floor(bet / 2) <= 0}
-              onClick={() => afterDeal(true)}
-            >
-              YES
-              <span className="keycap btn-key">Y</span>
-            </button>
-            <button className="btn btn-ghost" onClick={() => afterDeal(false)}>
-              NO
-              <span className="keycap btn-key">N</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      <div className="controls">
-        {st.phase === 'betting' ? (
-          <div className="betting-controls">
+  const deck = (
+    <div className="bj-deck">
+      {st.phase === 'betting' ? (
+        <div className="bj-deck-betting">
+          <div className="chip-rack" aria-label="Betting chips">
+            <span className="tray-label">WAGER</span>
             <div className="chips">
               {CHIPS.map((v, i) => (
                 <button
                   key={v}
+                  type="button"
                   className={`chip chip-v${v}${bet === v ? ' chip-on' : ''}`}
                   disabled={v > bankroll}
                   onClick={() => pickChip(v)}
@@ -466,61 +362,259 @@ export default function BlackjackTable({
                   <span className="keycap chip-key">{i + 1}</span>
                 </button>
               ))}
-              <button
-                className="btn btn-primary btn-big"
-                disabled={bet < 1 || bet > bankroll}
-                onClick={doDeal}
-              >
-                DEAL {fmt(bet)} CR
-                <span className="keycap btn-key">SPACE</span>
-              </button>
-            </div>
-            <div className="shoe-bar-row">
-              <div className="shoe-note">
-                2-deck shoe · {st.shoe.length || 104} cards · reshuffles at {st.config.reshuffleAt}
-              </div>
-              <div className="shoe-gauge" title="Shoe penetration">
-                <div className="shoe-gauge-fill" style={{ width: `${st.shoe.length ? shoePct : 100}%` }} />
-              </div>
             </div>
           </div>
-        ) : (
-          <div className="action-controls">
-            {actions.map((a) => {
-              const needsFunds =
-                (a === 'double' || a === 'split') &&
-                st.playerHands[st.activeHand] &&
-                st.playerHands[st.activeHand].bet > bankroll;
-              return (
-                <button
-                  key={a}
-                  className={`btn btn-big${a === 'hit' ? ' btn-primary' : ''}${
-                    advice === a ? ' btn-advised' : ''
-                  }`}
-                  disabled={Boolean(needsFunds)}
-                  onClick={() => doAct(a)}
-                >
-                  {ACTION_LABEL[a]}
-                  <span className="keycap btn-key">{ACTION_KEY[a]}</span>
-                  {advice === a && <span className="advice-star">★</span>}
-                </button>
-              );
-            })}
-            {st.phase === 'settling' && (
+
+          <button
+            type="button"
+            className="cab-btn cab-btn-hero cab-btn-deal"
+            disabled={bet < 1 || bet > bankroll}
+            onClick={doDeal}
+          >
+            <span className="cab-btn-hero-main">DEAL</span>
+            <span className="cab-btn-hero-sub">{fmt(bet)} CR</span>
+            <span className="keycap cab-btn-key">SPACE</span>
+          </button>
+        </div>
+      ) : (
+        <div className="bj-deck-actions">
+          {actions.map((a) => {
+            const needsFunds =
+              (a === 'double' || a === 'split') &&
+              st.playerHands[st.activeHand] &&
+              st.playerHands[st.activeHand].bet > bankroll;
+            return (
               <button
-                className="btn btn-primary btn-big"
-                onClick={() => {
-                  sfx.click();
-                  nextHand();
-                }}
+                key={a}
+                type="button"
+                className={`cab-btn cab-btn-action ${ACTION_BTN_CLASS[a]}${
+                  advice === a ? ' cab-btn-advised' : ''
+                }`}
+                disabled={Boolean(needsFunds)}
+                onClick={() => doAct(a)}
               >
-                NEXT HAND
-                <span className="keycap btn-key">SPACE</span>
+                <span className="cab-btn-label">
+                  {ACTION_LABEL[a]}
+                  {advice === a && <span className="advice-star">★</span>}
+                </span>
+                <span className="keycap cab-btn-key">{ACTION_KEY[a]}</span>
               </button>
+            );
+          })}
+          {st.phase === 'settling' && (
+            <button
+              type="button"
+              className="cab-btn cab-btn-hero cab-btn-deal"
+              onClick={() => {
+                sfx.click();
+                nextHand();
+              }}
+            >
+              <span className="cab-btn-hero-main">NEXT HAND</span>
+              <span className="keycap cab-btn-key">SPACE</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="table-page">
+      <CasinoMachine
+        variant="bj"
+        title="BENEVOLENT BLACKJACK"
+        subtitle="NATURAL 3:1 · ANY 21 PAYS 2:1 · PLAYER WINS 21 PUSHES · +15.3% EDGE"
+        onExit={onExit}
+        onOpenPlaque={() => setShowPlaque(true)}
+        plaqueLabel="RULES"
+        winActive={lastWon && st.phase === 'settling'}
+        candleState={insurancePrompt ? 'alert' : lastWon && st.phase === 'settling' ? 'win' : 'idle'}
+        screenName={screenName}
+        machineSerial="BCC-BJ-301"
+        extraHeaderRight={
+          settings.countMirror && st.phase !== 'betting' ? (
+            <span className="count-mirror" title="Hi-Lo running / true count">
+              RC {countRef.current.counter.running} · TC{' '}
+              {formatTrue(countRef.current.counter.trueCount(st.shoe.length / 2))}
+            </span>
+          ) : undefined
+        }
+        meters={{
+          win: lastPaid,
+          winLabel: 'PAID',
+          bet: activeBetTotal,
+          betLabel: 'BET',
+          credits: bankroll,
+          creditsLabel: 'CREDITS',
+          rightSlot: (
+            <div className="shoe-led-widget" title={`2-deck shoe · reshuffles at ${st.config.reshuffleAt} cards`}>
+              <div className="shoe-led-top">
+                <span>SHOE</span>
+                <b>{shoeCards}/104</b>
+              </div>
+              <div className="shoe-gauge">
+                <div className="shoe-gauge-fill" style={{ width: `${shoePct}%` }} />
+              </div>
+            </div>
+          ),
+        }}
+        deck={deck}
+      >
+        <div className="felt bj-machine-felt">
+          {/* Hardware Table Props: Acrylic Discard Rack (left) & Dealing Shoe (right) */}
+          <div className="felt-discard-tray" aria-hidden="true" title="Discard tray">
+            <div className="felt-tray-label">DISCARD</div>
+            <div className="felt-tray-acrylic">
+              <div className="felt-tray-stack" style={{ height: `${discardPct}%` }} />
+            </div>
+          </div>
+
+          <div className="felt-shoe-box" aria-hidden="true" title="2-Deck Dealing Shoe">
+            <div className="felt-tray-label">2-DECK SHOE</div>
+            <div className="felt-shoe-acrylic">
+              <div className="felt-shoe-stack" style={{ width: `${shoePct}%` }} />
+              <div className="felt-shoe-lip" />
+            </div>
+          </div>
+
+          {/* Authentic Curved Casino Felt Gold-Leaf Inscription */}
+          <div className="felt-arc">
+            <div className="felt-rule">
+              BLACKJACK PAYS 3 TO 1 · ANY 21 PAYS 2 TO 1 · PLAYER WINS 21 PUSHES
+            </div>
+            <div className="felt-rule-sub">
+              DEALER MUST STAND ON ALL 17s · INSURANCE PAYS 2 TO 1 · DAS
+            </div>
+          </div>
+
+          {/* Dealer Hand Zone */}
+          <div className="dealer-area">
+            <div className="seat-label">DEALER</div>
+            <div className="cards-row">
+              {dealerVisibleCards.map((c, i) => (
+                <CardView key={`d-${roundNo.current}-${i}`} card={c} dealt />
+              ))}
+              {st.phase !== 'betting' && st.dealerHole !== null && st.phase !== 'settling' && (
+                <CardView faceDown dealt />
+              )}
+              {st.phase === 'betting' && (
+                <div className="dealer-idle-ghost" aria-hidden="true">
+                  <CardView faceDown small />
+                  <CardView faceDown small />
+                </div>
+              )}
+            </div>
+            {dealerTotal && (
+              <div className="hand-total-pill">
+                {dealerTotal.total}
+                {dealerTotal.soft ? ' SOFT' : ''}
+              </div>
             )}
           </div>
-        )}
-      </div>
+
+          {/* Player Seat / Active Split Hands */}
+          <div className="players-area">
+            {st.playerHands.length === 0 ? (
+              <div className="bj-idle-seat">
+                <div className="seat-label">{(screenName || 'PLAYER').toUpperCase()}</div>
+                <div className="bet-circle">
+                  <div className={`bet-circle-chip ${chipClass}`}>
+                    <span className="bet-circle-amt">{fmt(bet)}</span>
+                    <span className="bet-circle-unit">CR</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              st.playerHands.map((h, i) => {
+                const hv = handValue(h);
+                const active = st.phase === 'player' && i === st.activeHand;
+                const isWin = h.result === 'win' || h.result === 'blackjack';
+                const isTwentyOne = h.result === 'win' && hv.total === 21;
+                const badgeText =
+                  h.result === 'blackjack'
+                    ? 'BLACKJACK · 3:1'
+                    : isTwentyOne
+                      ? '21 · 2:1'
+                      : h.result;
+                return (
+                  <div
+                    key={i}
+                    className={`player-hand${active ? ' hand-active' : ''}${
+                      isWin ? ' hand-winner' : ''
+                    }`}
+                  >
+                    <div className="seat-label">
+                      {(screenName || 'PLAYER').toUpperCase()}
+                      {st.playerHands.length > 1 ? ` · HAND ${i + 1}` : ''}
+                    </div>
+                    <div className="cards-row">
+                      {h.cards.map((c, j) => (
+                        <CardView
+                          key={`p-${roundNo.current}-${i}-${j}`}
+                          card={c}
+                          dealt
+                          highlight={isWin}
+                        />
+                      ))}
+                    </div>
+                    <div className="hand-meta">
+                      <span className="hand-total-pill">
+                        {hv.total}
+                        {hv.soft ? ' SOFT' : ''}
+                      </span>
+                      <span className="hand-bet">{fmt(h.bet)} CR</span>
+                      {badgeText && (
+                        <span
+                          className={`hand-result res-${h.result}${
+                            isTwentyOne ? ' res-twentyone' : ''
+                          }`}
+                        >
+                          {badgeText}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className={`crt-status-bar${lastWon && st.phase === 'settling' ? ' crt-status-win' : ''}`}>
+            {message}
+          </div>
+
+          {flash && <div className="rebate-flash">{flash}</div>}
+
+          {insurancePrompt && (
+            <div className="insurance-prompt">
+              <div className="insurance-prompt-title">INSURANCE OFFERED (PAYS 2:1)</div>
+              <div className="insurance-prompt-sub">
+                Protect your hand for <b>{fmt(Math.floor(bet / 2))} CR</b>?
+              </div>
+              <div className="insurance-prompt-actions">
+                <button
+                  type="button"
+                  className="cab-btn cab-btn-action cab-btn-gold"
+                  disabled={bankroll < Math.floor(bet / 2) || Math.floor(bet / 2) <= 0}
+                  onClick={() => afterDeal(true)}
+                >
+                  <span className="cab-btn-label">YES</span>
+                  <span className="keycap cab-btn-key">Y</span>
+                </button>
+                <button
+                  type="button"
+                  className="cab-btn cab-btn-action cab-btn-red"
+                  onClick={() => afterDeal(false)}
+                >
+                  <span className="cab-btn-label">NO</span>
+                  <span className="keycap cab-btn-key">N</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </CasinoMachine>
 
       {showPlaque && (
         <PaytablePlaque
