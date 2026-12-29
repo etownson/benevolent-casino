@@ -32,7 +32,26 @@ export interface PayTable {
   maxCoins: number;
 }
 
-/** The locked launch table: 12/9 Jacks or Better. */
+/** The Benevolent launch table: boosted low/mid pays for lower variance & strong +EV.
+ *  JoB 1×, Two Pair 3×, Trips 4×, Straight 5×, Flush 9×, Full House 12×, Quads 25×, SF 50×, Royal 250×/800×. */
+export const JOB_BENEVOLENT: PayTable = {
+  name: 'Benevolent Jacks or Better',
+  pays: {
+    pairJacksOrBetter: 1,
+    twoPair: 3,
+    threeKind: 4,
+    straight: 5,
+    flush: 9,
+    fullHouse: 12,
+    fourKind: 25,
+    straightFlush: 50,
+  },
+  royalShort: 250,
+  royalMax: 800,
+  maxCoins: 5,
+};
+
+/** Legacy 12/9 table (kept as reference for sims). */
 export const JOB_12_9: PayTable = {
   name: 'Jacks or Better 12/9',
   pays: {

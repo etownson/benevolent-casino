@@ -19,7 +19,9 @@ import {
   HANDS_PER_ROUND,
   MatchView,
   TOURNAMENT_BET,
+  TOURNAMENT_LOSE_PRIZE_RATIO,
   TOURNAMENT_START_CREDITS,
+  TOURNAMENT_WIN_PRIZE_PER_ROUND,
 } from '../../src/net/protocol';
 import { actBJ, dealBJ, legalActionsBJ, settleBJ } from './bj';
 import { dealJOB, setHolds, settleJOB } from './jobj';
@@ -34,6 +36,8 @@ export interface MatchConfig {
 export interface ActionResult {
   ok: boolean;
   error?: string;
+  /** False when the intent was accepted as a no-op (nothing mutated). */
+  changed?: boolean;
 }
 
 const MAX_ROUNDS = 99;
@@ -56,6 +60,7 @@ export class Match {
     this.rng = rng;
     this.state = {
       roomId,
+      matchId: 0,
       config: { rounds: clampRounds(config.rounds), games: config.games },
       phase: 'lobby',
       players: [makePlayer('Host'), makePlayer('Guest')],
@@ -63,18 +68,22 @@ export class Match {
       guestPresent: false,
       round: 0,
       handInRound: 0,
-      firstActor: 0,
       handCounter: 0,
       hand: null,
       winner: null,
       winReason: null,
+      rewards: null,
     };
   }
 
   /** Rebind a persisted state (fresh RNG — the server need not be reproducible). */
   static restore(state: MatchState, rng: RNG = () => Math.random()): Match {
     const m = new Match(state.roomId, state.config, rng);
-    m.state = state;
+    m.state = {
+      ...state,
+      matchId: typeof state.matchId === 'number' ? state.matchId : 0,
+      rewards: state.rewards ?? null,
+    };
     return m;
   }
 
@@ -98,11 +107,14 @@ export class Match {
     return { ok: true };
   }
 
-  /** Mark a seat disconnected (socket went away). The match is kept so the
-   *  player can reconnect with the room code; the DO's forfeit alarm decides
-   *  the ultimate fate if they never come back. */
-  detach(role: 0 | 1): void {
+  /** Mark a seat disconnected (socket went away). Returns true if the seat
+   *  was previously connected. The match is kept so the player can reconnect
+   *  with the room code; the DO's forfeit alarm decides the ultimate fate if
+   *  they never come back. */
+  detach(role: 0 | 1): boolean {
+    if (!this.state.players[role].connected) return false;
     this.state.players[role].connected = false;
+    return true;
   }
 
   // --- match lifecycle ---------------------------------------------------------
@@ -121,12 +133,14 @@ export class Match {
       p.holdsConfirmed = false;
       p.holds = [false, false, false, false, false];
     }
+    s.matchId = (s.matchId ?? 0) + 1;
     s.round = 0;
     s.handInRound = 0;
     s.handCounter = 0;
     s.hand = null;
     s.winner = null;
     s.winReason = null;
+    s.rewards = null;
     s.phase = 'playing';
     this.dealHand();
     return { ok: true };
@@ -137,7 +151,6 @@ export class Match {
     s.handCounter += 1;
     s.handInRound = ((s.handCounter - 1) % HANDS_PER_ROUND) + 1;
     s.round = Math.floor((s.handCounter - 1) / HANDS_PER_ROUND) + 1;
-    s.firstActor = ((s.handCounter - 1) % 2) as 0 | 1;
     const game = currentGameFor(s.handInRound, s.config.games);
     for (const p of s.players) {
       p.ready = false;
@@ -145,6 +158,8 @@ export class Match {
       p.holds = [false, false, false, false, false];
     }
 
+    // One randomized deck per hand, duplicated inside dealBJ / dealJOB so both
+    // players are tested on the exact same deck sequence.
     const deck = shuffle(freshDeck(), this.rng);
     // Bets are clamped to available credits (all-in); in a live match a player
     // at 0 credits is already eliminated at the previous settle, so this only
@@ -155,7 +170,7 @@ export class Match {
       const bets: [number, number] = [stake(0), stake(1)];
       s.players[0].credits -= bets[0];
       s.players[1].credits -= bets[1];
-      const st = dealBJ(deck, bets, s.firstActor);
+      const st = dealBJ(deck, bets);
       s.hand = { game: 'bj', state: st };
       if (st.phase === 'settled') this.finishHand(); // dealer natural
       else s.phase = 'playing';
@@ -163,7 +178,7 @@ export class Match {
       const coins: [number, number] = [stake(0), stake(1)];
       s.players[0].credits -= coins[0];
       s.players[1].credits -= coins[1];
-      const st = dealJOB(deck, coins, s.firstActor);
+      const st = dealJOB(deck, coins);
       s.hand = { game: 'jobj', state: st };
       s.phase = 'playing';
     }
@@ -202,11 +217,27 @@ export class Match {
     else if (dead1) this.endMatch(0, 'opponent busted');
   }
 
-  private endMatch(winner: 0 | 1 | null, reason: string): void {
+  private endMatch(winner: 0 | 1 | null, reason: string, isForfeit = false): void {
     const s = this.state;
     s.phase = 'over';
     s.winner = winner;
     s.winReason = reason;
+    if (isForfeit) {
+      if (winner === null) {
+        s.rewards = [0, 0];
+      } else {
+        const effRounds = Math.min(s.config.rounds, Math.max(0.25, s.handCounter / HANDS_PER_ROUND));
+        const winPrize = Math.round(TOURNAMENT_WIN_PRIZE_PER_ROUND * effRounds);
+        s.rewards = winner === 0 ? [winPrize, 0] : [0, winPrize];
+      }
+    } else {
+      const winPrize = s.config.rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND;
+      const losePrize = Math.round(winPrize * TOURNAMENT_LOSE_PRIZE_RATIO);
+      const drawPrize = Math.round(winPrize * ((1 + TOURNAMENT_LOSE_PRIZE_RATIO) / 2));
+      if (winner === 0) s.rewards = [winPrize, losePrize];
+      else if (winner === 1) s.rewards = [losePrize, winPrize];
+      else s.rewards = [drawPrize, drawPrize];
+    }
     for (const p of s.players) p.ready = false;
   }
 
@@ -217,15 +248,15 @@ export class Match {
     const disc0 = !s.players[0].connected;
     const disc1 = !s.players[1].connected;
     if (disc0 && disc1) {
-      this.endMatch(null, 'both players left');
+      this.endMatch(null, 'both players left', true);
       return { ok: true };
     }
     if (disc0) {
-      this.endMatch(1, 'opponent disconnected');
+      this.endMatch(1, 'opponent disconnected', true);
       return { ok: true };
     }
     if (disc1) {
-      this.endMatch(0, 'opponent disconnected');
+      this.endMatch(0, 'opponent disconnected', true);
       return { ok: true };
     }
     return { ok: false, error: 'nobody-disconnected' };
@@ -233,22 +264,24 @@ export class Match {
 
   // --- client intents ------------------------------------------------------------
 
-  /** Blackjack action for the player whose turn it is. */
+  /** Blackjack action for a player who still has an incomplete hand. */
   action(role: 0 | 1, action: BlackjackAction): ActionResult {
     const s = this.state;
     if (s.phase !== 'playing' || !s.hand || s.hand.game !== 'bj') {
       return { ok: false, error: 'no-hand' };
     }
     const st = s.hand.state as TBJState;
-    if (st.turn !== role) return { ok: false, error: 'not-your-turn' };
-    if (!legalActionsBJ(st).includes(action)) return { ok: false, error: 'illegal-action' };
-    const hand = st.hands[role][st.activeHand];
+    if (st.playerDone[role]) {
+      return { ok: false, error: 'hand-done' };
+    }
+    if (!legalActionsBJ(st, role).includes(action)) return { ok: false, error: 'illegal-action' };
+    const hand = st.hands[role][st.activeHand[role]];
     if ((action === 'double' || action === 'split') && s.players[role].credits < hand.bet) {
       return { ok: false, error: 'not-enough-credits' };
     }
     // Commit the extra stake before the engine doubles/splits the hand.
     if (action === 'double' || action === 'split') s.players[role].credits -= hand.bet;
-    actBJ(st, action);
+    actBJ(st, role, action);
     if (st.phase === 'dealer') settleBJ(st);
     if (st.phase === 'settled') this.finishHand();
     return { ok: true };
@@ -261,30 +294,44 @@ export class Match {
       return { ok: false, error: 'no-hand' };
     }
     const st = s.hand.state as TJOBState;
-    if (st.phase !== 'holds') return { ok: false, error: 'too-late' };
+    if (st.phase !== 'holds' || s.players[role].holdsConfirmed) {
+      return { ok: false, error: 'too-late' };
+    }
+    const cur = st.held[role];
+    let same = true;
+    for (let i = 0; i < 5; i++) {
+      if (!!holds[i] !== cur[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return { ok: true, changed: false };
     setHolds(st, role, holds);
     return { ok: true };
   }
 
   /**
-   * JoB: confirm the current hold selection. Settling phase: signal readiness
-   * for the next hand. Both uses share one message so the client only ever
-   * has a single "confirm" button.
+   * JoB: confirm the current hold selection (optionally supplying the final
+   * holds in the same message to avoid extra round-trips). Settling phase:
+   * signal readiness for the next hand.
    */
-  ready(role: 0 | 1): ActionResult {
+  ready(role: 0 | 1, holds?: boolean[]): ActionResult {
     const s = this.state;
     const p = s.players[role];
     if (s.phase === 'playing' && s.hand?.game === 'jobj') {
       const st = s.hand.state as TJOBState;
       if (st.phase !== 'holds') return { ok: false, error: 'too-late' };
+      if (p.holdsConfirmed) return { ok: true, changed: false };
+      if (holds) setHolds(st, role, holds);
       p.holdsConfirmed = true;
       if (s.players[0].holdsConfirmed && s.players[1].holdsConfirmed) {
-        settleJOB(st, s.firstActor);
+        settleJOB(st);
         this.finishHand();
       }
       return { ok: true };
     }
     if (s.phase === 'settling') {
+      if (p.ready) return { ok: true, changed: false };
       p.ready = true;
       if (s.players[0].ready && s.players[1].ready) {
         if (s.handCounter >= this.totalHands) {

@@ -28,7 +28,7 @@ import {
   playRoundAuto,
 } from '../src/core/blackjack/engine';
 import { basicStrategy } from '../src/core/blackjack/strategy';
-import { DEFAULT_BJ_CONFIG, BlackjackState, BJHand } from '../src/core/blackjack/types';
+import { DEFAULT_BJ_CONFIG, STANDARD_BJ_CONFIG, BlackjackConfig, BlackjackState, BJHand } from '../src/core/blackjack/types';
 import { HiLoCounter } from '../src/core/blackjack/count';
 import { makeRebateState, recordPlay } from '../src/core/rebate';
 import { c } from './helpers';
@@ -96,6 +96,22 @@ describe('legal actions — fresh hands', () => {
   it('offers hit/stand/double/split/surrender on a pair of 8s', () => {
     const state = craft([hand([c(8, 0), c(8, 1)])], c(10, 2), c(7, 3));
     expect(legalActions(state)).toEqual(['hit', 'stand', 'double', 'split', 'surrender']);
+  });
+
+  it('allows splitting any two 10-value cards (e.g. Q-K, 10-J), but not A-K or 9-10', () => {
+    const qk = craft([hand([c(12, 1), c(13, 1)])], c(10, 2), c(7, 3));
+    expect(canSplit(qk)).toBe(true);
+    expect(legalActions(qk)).toContain('split');
+    expect(basicStrategy(qk)).toBe('stand');
+
+    const tenJ = craft([hand([c(10, 0), c(11, 3)])], c(6, 2), c(7, 3));
+    expect(canSplit(tenJ)).toBe(true);
+
+    const ak = craft([hand([c(14, 0), c(13, 1)])], c(6, 2), c(7, 3));
+    expect(canSplit(ak)).toBe(false);
+
+    const nineTen = craft([hand([c(9, 0), c(10, 1)])], c(6, 2), c(7, 3));
+    expect(canSplit(nineTen)).toBe(false);
   });
 
   it('late surrender is offered on a non-pair 16', () => {
@@ -203,11 +219,12 @@ describe('split flow — split aces vs dealer 17 (crafted shoe)', () => {
     expect(state.playerHands[0].fromSplit).toBe(true);
   });
 
-  it('split 21s pay 1:1 (not blackjack) and beat dealer 17 → net +10', () => {
+  it('split 21 pays 2:1 (any 21 rule) and non-21 pays 1:1 vs dealer 17 → net +15', () => {
     const { state } = craftRound(shoe);
     act(state, 'split');
     expect(state.phase).toBe('settling'); // both hands auto-finished
-    expect(roundNet(state)).toBe(10); // +5 per hand, NOT 2:1
+    // Hand 0: A+9 = 20 (+5), Hand 1: A+K (split 21) = 21 (+10 at 2:1, not 3:1 natural)
+    expect(roundNet(state)).toBe(15);
     expect(state.playerHands.map((h) => h.result)).toEqual(['win', 'win']);
   });
 
@@ -287,32 +304,52 @@ describe('insurance', () => {
     expect(roundNet(state)).toBe(-1); // −5 hand + 4 insurance (2×2:1)
   });
 
-  it('player natural vs dealer natural pushes', () => {
+  it('player natural vs dealer natural: player wins 21 push at 3:1 under Benevolent rules (pushes under standard)', () => {
     // draw order (end→front): p1=A♠ p2=Q♥ | dUp=K♦ dHole=A♣ → both natural
     const shoe: Card[] = [...JUNK, c(14, 2), c(13, 1), c(12, 2), c(14, 0)];
     const { state } = craftRound(shoe);
     expect(state.phase).toBe('settling');
-    expect(roundNet(state)).toBe(0);
-    expect(state.playerHands[0].result).toBe('push');
+    expect(roundNet(state)).toBe(15); // 3:1 natural wins push on 21!
+    expect(state.playerHands[0].result).toBe('blackjack');
+
+    const { state: std } = craftRound(shoe, BET, 0, STANDARD_BJ_CONFIG);
+    expect(std.phase).toBe('settling');
+    expect(roundNet(std)).toBe(0);
+    expect(std.playerHands[0].result).toBe('push');
   });
 });
 
-describe('blackjack payout is config-driven (regression)', () => {
+describe('blackjack payout is config-driven (3:1 natural, 2:1 any 21, player wins 21 push)', () => {
   // draw order (end→front): A♠ 10♣ | K♦ 7♥ → player natural, dealer 17.
-  // A player natural does not auto-settle — the player stands, then payout.
   const shoe: Card[] = [...JUNK, c(7, 2), c(10, 0), c(13, 1), c(14, 0)];
 
-  it('2:1 launch rule pays +10 on a 5-credit natural', () => {
+  it('3:1 launch rule pays +15 on a 5-credit natural', () => {
     const { state } = craftRound(shoe);
     act(state, 'stand');
     expect(state.playerHands[0].result).toBe('blackjack');
-    expect(roundNet(state)).toBe(10);
+    expect(roundNet(state)).toBe(15);
   });
 
-  it('a 3:2 config pays +7.5 (the hardcoded-2× bug is gone)', () => {
-    const { state } = craftRound(shoe, BET, 0, { ...DEFAULT_BJ_CONFIG, blackjackPays: 1.5 });
+  it('a 3:2 standard config pays +7.5', () => {
+    const { state } = craftRound(shoe, BET, 0, STANDARD_BJ_CONFIG);
     act(state, 'stand');
     expect(roundNet(state)).toBe(7.5);
+  });
+
+  it('3-card 21 pays 2:1 (+10 on 5 bet) and wins pushes against dealer 21', () => {
+    // draw order (end→front): p1=7♣ p2=7♦ | dUp=9♠ dHole=5♥ | player hit=7♠ (21) | dealer draw=7♥ (21)
+    const shoe21: Card[] = [...JUNK, c(7, 2), c(7, 3), c(5, 2), c(9, 3), c(7, 1), c(7, 0)];
+    const { state } = craftRound(shoe21);
+    act(state, 'hit'); // 7+7+7 = 21 → auto-stands → dealer draws 7 → 9+5+7 = 21
+    expect(state.phase).toBe('settling');
+    expect(state.playerHands[0].result).toBe('win');
+    expect(roundNet(state)).toBe(10); // 2:1 win on 21 push!
+
+    // Under standard config, 21 vs 21 is a push (0 net)
+    const { state: std } = craftRound(shoe21, BET, 0, STANDARD_BJ_CONFIG);
+    act(std, 'hit');
+    expect(std.playerHands[0].result).toBe('push');
+    expect(roundNet(std)).toBe(0);
   });
 });
 
@@ -350,9 +387,8 @@ describe('Hi-Lo counter', () => {
 
 // --- Deterministic pins (regenerate: npx tsx sim/pins.ts) --------------------
 
-function bjPin(n: number, seed: number, pays: number, errorRate = 0, withRebate = false) {
+function bjPin(n: number, seed: number, config: BlackjackConfig, errorRate = 0, withRebate = false) {
   const rng = mulberry32(seed);
-  const config = { ...DEFAULT_BJ_CONFIG, blackjackPays: pays };
   const state = makeState(config, rng);
   const rebate = makeRebateState();
   let totalNet = 0;
@@ -375,19 +411,19 @@ function bjPin(n: number, seed: number, pays: number, errorRate = 0, withRebate 
 
 describe('fixed-seed pins — basic strategy', () => {
   it(
-    '2:1 launch rule @ 100k rounds, seed 20261228 → totalNet +11960 (+2.3920%/hand)',
+    'Benevolent 3:1/2:1/win21push launch rule @ 100k rounds, seed 20261228 → totalNet +76805 (+15.3610%/hand)',
     () => {
-      const r = bjPin(100_000, 20261228, 2);
-      expect(r.totalNet).toBe(11960);
-      expect(r.evPct).toBeCloseTo(2.392, 4);
+      const r = bjPin(100_000, 20261228, DEFAULT_BJ_CONFIG);
+      expect(r.totalNet).toBe(76805);
+      expect(r.evPct).toBeCloseTo(15.361, 4);
     },
     120_000,
   );
 
   it(
-    '3:2 control @ 100k rounds, seed 20261228 → totalNet +285 (+0.0570%/hand)',
+    '3:2 standard control @ 100k rounds, seed 20261228 → totalNet +285 (+0.0570%/hand)',
     () => {
-      const r = bjPin(100_000, 20261228, 1.5);
+      const r = bjPin(100_000, 20261228, STANDARD_BJ_CONFIG);
       expect(r.totalNet).toBe(285);
       expect(r.evPct).toBeCloseTo(0.057, 4);
     },
@@ -395,28 +431,26 @@ describe('fixed-seed pins — basic strategy', () => {
   );
 
   it(
-    '10%-error play + rebate @ 100k rounds, seed 20261229 → −23415 / refunded 15499',
+    '10%-error play + rebate @ 100k rounds, seed 20261229 → +42325 / refunded 9826',
     () => {
-      const r = bjPin(100_000, 20261229, 2, 0.1, true);
-      expect(r.totalNet).toBe(-23415);
-      expect(r.totalRefunded).toBe(15499);
-      expect(r.evPct).toBeCloseTo(-4.683, 4);
-      expect(r.rebateEvPct).toBeCloseTo(-1.5832, 4);
+      const r = bjPin(100_000, 20261229, DEFAULT_BJ_CONFIG, 0.1, true);
+      expect(r.totalNet).toBe(42325);
+      expect(r.totalRefunded).toBe(9826);
+      expect(r.evPct).toBeCloseTo(8.465, 4);
+      expect(r.rebateEvPct).toBeCloseTo(10.4302, 4);
     },
     120_000,
   );
 });
 
-describe('2:1 − 3:2 delta is the natural-bonus, exactly', () => {
+describe('Benevolent vs 3:2 delta matches 3:1 natural + 2:1 21 + win-21-push lift', () => {
   it(
-    'same seed → identical deals → delta = 0.5 × P(player natural, dealer not) ≈ +2.29pp',
+    'same seed → identical deals → strong ~+14..+17pp lift over standard 3:2',
     () => {
-      // Exact combinatorial value (2 decks): 0.5 × (0.047797 − 0.002014) = 2.289pp.
-      // At N=20k the sampling SE is ≈0.074pp → ±5σ band (1.9, 2.7).
       const N = 20_000;
-      const run = (pays: number) => {
+      const run = (config: BlackjackConfig) => {
         const rng = mulberry32(424242);
-        const state = makeState({ ...DEFAULT_BJ_CONFIG, blackjackPays: pays }, rng);
+        const state = makeState(config, rng);
         let net = 0;
         for (let i = 0; i < N; i++) {
           startRound(state, BET, 0);
@@ -424,9 +458,9 @@ describe('2:1 − 3:2 delta is the natural-bonus, exactly', () => {
         }
         return (net / (N * BET)) * 100;
       };
-      const delta = run(2) - run(1.5);
-      expect(delta).toBeGreaterThan(1.9);
-      expect(delta).toBeLessThan(2.7);
+      const delta = run(DEFAULT_BJ_CONFIG) - run(STANDARD_BJ_CONFIG);
+      expect(delta).toBeGreaterThan(13.5);
+      expect(delta).toBeLessThan(18.0);
     },
     120_000,
   );

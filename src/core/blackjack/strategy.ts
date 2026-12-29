@@ -7,7 +7,7 @@
  * Player total / pair vs dealer up-card (2..11 where 11 = ace).
  * Returns the recommended action; legality is checked by the caller.
  */
-import { handValue, isBlackjack } from './engine';
+import { handValue, isBlackjack, splitValue } from './engine';
 import { BlackjackAction, BJHand, BlackjackState } from './types';
 
 function upRank(state: BlackjackState): number {
@@ -24,7 +24,7 @@ function can(state: BlackjackState, action: BlackjackAction): boolean {
   if (!hand) return false;
   if (action === 'split') {
     if (state.playerHands.length >= state.config.maxHands) return false;
-    return hand.cards.length === 2 && rankOf(hand.cards[0]) === rankOf(hand.cards[1]);
+    return hand.cards.length === 2 && splitValue(hand.cards[0]) === splitValue(hand.cards[1]);
   }
   if (action === 'double') {
     if (hand.cards.length !== 2 || hand.doubled || hand.surrendered) return false;
@@ -116,8 +116,8 @@ export function basicStrategy(state: BlackjackState): BlackjackAction {
 
   // Split aces already one-card: nothing to decide (engine auto-stands).
   const pairRank =
-    hand.cards.length === 2 && rankOf(hand.cards[0]) === rankOf(hand.cards[1])
-      ? rankOf(hand.cards[0])
+    hand.cards.length === 2 && splitValue(hand.cards[0]) === splitValue(hand.cards[1])
+      ? splitValue(hand.cards[0])
       : null;
 
   const canSurrender = can(state, 'surrender');

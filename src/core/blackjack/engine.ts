@@ -96,13 +96,18 @@ export function isBlackjack(hand: { cards: Card[]; fromSplit?: boolean }): boole
 
 // --- Legality --------------------------------------------------------------
 
+/** Point value used for pair-splitting: 10/J/Q/K all share value 10; aces stay 14. */
+export function splitValue(c: Card): number {
+  const r = rank(c);
+  return r >= 10 && r <= 13 ? 10 : r;
+}
+
 export function canSplit(state: BlackjackState): boolean {
   const hand = state.playerHands[state.activeHand];
   if (!hand || hand.done) return false;
   if (state.playerHands.length >= state.config.maxHands) return false;
   if (hand.cards.length !== 2) return false; // only a fresh pair is splittable
-  const [a, b] = hand.cards.map((c) => (c >> 2) + 2);
-  return a === b;
+  return splitValue(hand.cards[0]) === splitValue(hand.cards[1]);
 }
 
 /** Split-ace hand under the one-card rule: only resplit (or stand) is legal. */
@@ -256,12 +261,18 @@ function settleAll(state: BlackjackState) {
       result = 'surrender';
       detail.push('surrendered');
     } else if (pbj && !dealerBJ) {
-      net += hand.bet * state.config.blackjackPays; // locked: 2:1 (config-driven)
+      net += hand.bet * state.config.blackjackPays; // launch: 3:1
       result = 'blackjack';
-      detail.push('BLACKJACK!');
+      detail.push('NATURAL BLACKJACK!');
     } else if (pbj && dealerBJ) {
-      result = 'push';
-      detail.push('push (both blackjack)');
+      if (state.config.playerWinsPushOn21) {
+        net += hand.bet * state.config.blackjackPays;
+        result = 'blackjack';
+        detail.push('NATURAL BLACKJACK! (wins 21 push)');
+      } else {
+        result = 'push';
+        detail.push('push (both blackjack)');
+      }
     } else if (dealerBJ) {
       net -= hand.bet;
       result = 'lose';
@@ -270,6 +281,10 @@ function settleAll(state: BlackjackState) {
       net -= hand.bet;
       result = 'bust';
       detail.push('bust');
+    } else if (pv.total === 21 && (dv.total !== 21 || state.config.playerWinsPushOn21)) {
+      net += hand.bet * state.config.twentyOnePays; // launch: any 21 pays 2:1 (wins pushes on 21)
+      result = 'win';
+      detail.push(dv.total === 21 ? '21 wins push! (2:1)' : '21! (2:1)');
     } else if (dv.total > 21) {
       net += hand.bet;
       result = 'win';

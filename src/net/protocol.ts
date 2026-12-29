@@ -23,6 +23,10 @@ export const HANDS_PER_ROUND = 40;
 export const TOURNAMENT_START_CREDITS = 500;
 /** Blackjack hands per round when both games are selected (then JoB). */
 export const BJ_HANDS_PER_ROUND = 20;
+/** Bankroll credits awarded to the tournament winner per round played. */
+export const TOURNAMENT_WIN_PRIZE_PER_ROUND = 400;
+/** Runner-up receives 50% of the winner's prize added to their persistent bankroll. */
+export const TOURNAMENT_LOSE_PRIZE_RATIO = 0.5;
 
 /** Which machines are in the tournament. */
 export type GameSel = 'bj' | 'jobj' | 'both';
@@ -45,7 +49,7 @@ export type ClientMsg =
   | { t: 'start' }
   | { t: 'action'; action: BlackjackAction }
   | { t: 'holds'; holds: boolean[] }
-  | { t: 'ready' }
+  | { t: 'ready'; holds?: boolean[] }
   | { t: 'leave' };
 
 // --- server → client --------------------------------------------------------
@@ -80,9 +84,11 @@ export interface ViewBJ {
   dealerBJ: boolean;
   /** Indexed by player (0 = host, 1 = guest). Concealed until settled. */
   hands: [ViewBJHand[], ViewBJHand[]];
-  /** Whose turn it is to act, or null when not in the player phase. */
-  turn: 0 | 1 | null;
-  /** Legal actions for the viewing client right now (empty if not your turn). */
+  /** Whether each player has finished acting on all their hands. */
+  done: [boolean, boolean];
+  /** The viewing client's active split hand index (meaningful while !done[you]). */
+  activeHand: number;
+  /** Legal actions for the viewing client right now (empty once done or settled). */
   legalActions: BlackjackAction[];
   settled: boolean;
 }
@@ -114,6 +120,8 @@ export interface ViewJOB {
 /** The complete, per-player view the server broadcasts after every mutation. */
 export interface MatchView {
   roomId: string;
+  /** Monotonic match number within this room (1, 2, …) for payout deduplication. */
+  matchId: number;
   phase: MatchPhase;
   you: 0 | 1;
   config: { rounds: number; games: GameSel };
@@ -127,6 +135,8 @@ export interface MatchView {
   job: ViewJOB | null;
   winner: 0 | 1 | null;
   winReason: string | null;
+  /** Bankroll credits awarded to [host, guest] once the match ends (null before over). */
+  rewards: [number, number] | null;
   /** Settlement pacing: who has pressed READY for the next hand. */
   youReady: boolean;
   oppReady: boolean;

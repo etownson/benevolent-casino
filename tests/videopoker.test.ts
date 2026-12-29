@@ -16,7 +16,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { mulberry32 } from '../src/core/rng';
-import { JOB_9_6, JOB_12_9, payoutFor, PayTable, HandRank } from '../src/core/videopoker/types';
+import { JOB_9_6, JOB_12_9, JOB_BENEVOLENT, payoutFor, PayTable, HandRank } from '../src/core/videopoker/types';
 import { makeState, playHandAuto } from '../src/core/videopoker/engine';
 import { recommendHolds, describeHold } from '../src/core/videopoker/strategy';
 import { c } from './helpers';
@@ -27,12 +27,12 @@ const BET = 5;
 const s = (xs: number[]) => [...xs].sort((a, b) => a - b);
 
 describe('payoutFor', () => {
-  it('12/9 launch table pays the locked schedule per coin', () => {
+  it('Benevolent launch table pays the boosted schedule per coin', () => {
     const linear: Array<[HandRank, number]> = [
       ['pairJacksOrBetter', 1],
-      ['twoPair', 2],
-      ['threeKind', 3],
-      ['straight', 4],
+      ['twoPair', 3],
+      ['threeKind', 4],
+      ['straight', 5],
       ['flush', 9],
       ['fullHouse', 12],
       ['fourKind', 25],
@@ -40,17 +40,14 @@ describe('payoutFor', () => {
     ];
     for (const [hand, perCoin] of linear) {
       for (const coins of [1, 2, 3, 4, 5]) {
-        expect(payoutFor(JOB_12_9, hand, coins), `${hand} @ ${coins}`).toBe(perCoin * coins);
+        expect(payoutFor(JOB_BENEVOLENT, hand, coins), `${hand} @ ${coins}`).toBe(perCoin * coins);
       }
     }
-    expect(payoutFor(JOB_12_9, 'highCard', 5)).toBe(0);
+    expect(payoutFor(JOB_BENEVOLENT, 'highCard', 5)).toBe(0);
   });
 
   it('royal flush: 250×/coin for 1–4 coins, boosted to 800×/coin at max coins', () => {
-    // The max-coin incentive: 800 PER COIN at 5 coins (4000 total), not 250×5.
-    // This is what makes the Wizard 9/6 return work out to 99.459% — the RF
-    // contributes freq × 800 = 2.0pp to the per-coin return.
-    for (const table of [JOB_12_9, JOB_9_6]) {
+    for (const table of [JOB_BENEVOLENT, JOB_12_9, JOB_9_6]) {
       expect(payoutFor(table, 'royalFlush', 1)).toBe(250);
       expect(payoutFor(table, 'royalFlush', 2)).toBe(500);
       expect(payoutFor(table, 'royalFlush', 3)).toBe(750);
@@ -59,11 +56,17 @@ describe('payoutFor', () => {
     }
   });
 
-  it('9/6 reference table differs from 12/9 only on flush (6 vs 9) and full house (9 vs 12)', () => {
+  it('9/6 reference table differs from Benevolent on twoPair/trips/straight/flush/fullHouse', () => {
+    expect(payoutFor(JOB_9_6, 'twoPair', 1)).toBe(2);
+    expect(payoutFor(JOB_BENEVOLENT, 'twoPair', 1)).toBe(3);
+    expect(payoutFor(JOB_9_6, 'threeKind', 1)).toBe(3);
+    expect(payoutFor(JOB_BENEVOLENT, 'threeKind', 1)).toBe(4);
+    expect(payoutFor(JOB_9_6, 'straight', 1)).toBe(4);
+    expect(payoutFor(JOB_BENEVOLENT, 'straight', 1)).toBe(5);
     expect(payoutFor(JOB_9_6, 'flush', 1)).toBe(6);
+    expect(payoutFor(JOB_BENEVOLENT, 'flush', 1)).toBe(9);
     expect(payoutFor(JOB_9_6, 'fullHouse', 1)).toBe(9);
-    expect(payoutFor(JOB_12_9, 'flush', 1)).toBe(9);
-    expect(payoutFor(JOB_12_9, 'fullHouse', 1)).toBe(12);
+    expect(payoutFor(JOB_BENEVOLENT, 'fullHouse', 1)).toBe(12);
   });
 });
 
@@ -201,20 +204,20 @@ describe('fixed-seed pins — perfect play (Wizard simple strategy)', () => {
   );
 
   it(
-    '12/9 @ 200k hands, seed 20261227 → totalNet +48860 (return 104.886%)',
+    'Benevolent JoB @ 200k hands, seed 20261227 → totalNet +262350 (return 126.235%)',
     () => {
-      const net = runPin(JOB_12_9, 200_000, 20261227);
-      expect(net).toBe(48860);
+      const net = runPin(JOB_BENEVOLENT, 200_000, 20261227);
+      expect(net).toBe(262350);
       const ret = net / (200_000 * BET) + 1;
-      expect(ret * 100).toBeCloseTo(104.886, 4);
+      expect(ret * 100).toBeCloseTo(126.235, 4);
     },
     120_000,
   );
 
-  it('12/9 is positive-EV on the same deals where 9/6 loses', () => {
-    // Same seed → same deals; the only difference is FH 9→12 and FL 6→9.
+  it('Benevolent JoB is strongly positive-EV on the same deals where 9/6 loses', () => {
     const n96 = runPin(JOB_9_6, 50_000, 20261227);
-    const n129 = runPin(JOB_12_9, 50_000, 20261227);
-    expect(n129).toBeGreaterThan(n96);
+    const nBen = runPin(JOB_BENEVOLENT, 50_000, 20261227);
+    expect(nBen).toBeGreaterThan(n96);
+    expect(nBen).toBeGreaterThan(0);
   });
 });

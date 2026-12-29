@@ -2,15 +2,18 @@
  * Tournament server logic — pure orchestrator under vitest (no Worker/DO).
  *
  * Covers the things that must never regress:
- *  - shared-deck fairness (one deck per hand, no duplicate cards),
+ *  - duplicate-deck fairness (one randomized deck per hand, duplicated for
+ *    each player; identical starting hands; no duplicate cards per table;
+ *    identical play yields identical outcomes),
+ *  - simultaneous play in both Blackjack and Jacks or Better,
  *  - credit accounting (bet committed at deal, gross returned at settle),
  *  - elimination / forfeit / draw endings,
- *  - the view filter (hidden cards never cross the wire),
+ *  - the view filter (hidden cards and mid-hand actions never cross the wire),
  *  - seating + restore.
  */
 import { describe, expect, it } from 'vitest';
 import { Match } from '../server/tournament/match';
-import { dealBJ, legalActionsBJ } from '../server/tournament/bj';
+import { actBJ, dealBJ, legalActionsBJ, settleBJ } from '../server/tournament/bj';
 import { dealJOB, setHolds, settleJOB } from '../server/tournament/jobj';
 import { Card, freshDeck } from '../src/core/cards';
 import { mulberry32 } from '../src/core/rng';
@@ -22,7 +25,9 @@ import {
   HANDS_PER_ROUND,
   ROOM_ALPHABET,
   TOURNAMENT_BET,
+  TOURNAMENT_LOSE_PRIZE_RATIO,
   TOURNAMENT_START_CREDITS,
+  TOURNAMENT_WIN_PRIZE_PER_ROUND,
   randomRoomCode,
 } from '../src/net/protocol';
 
@@ -59,20 +64,18 @@ function playToEnd(m: Match, onSettling?: (m: Match) => void): ('bj' | 'jobj')[]
   while (m.state.phase !== 'over') {
     if (++guard > 50_000) throw new Error('match did not terminate');
     const s = m.state;
+    if (s.hand && s.handCounter !== lastHand) {
+      lastHand = s.handCounter;
+      games.push(s.hand.game);
+    }
     if (s.phase === 'playing' && s.hand) {
-      if (s.handCounter !== lastHand) {
-        lastHand = s.handCounter;
-        games.push(s.hand.game);
-        // firstActor alternates every hand
-        expect(s.firstActor).toBe(((s.handCounter - 1) % 2) as 0 | 1);
-      }
       if (s.hand.game === 'bj') {
         const st = s.hand.state as TBJState;
-        const turn = st.turn!;
-        const acts = legalActionsBJ(st);
-        const hv = handValue(st.hands[turn][st.activeHand]);
+        const p: 0 | 1 = !st.playerDone[0] ? 0 : 1;
+        const acts = legalActionsBJ(st, p);
+        const hv = handValue(st.hands[p][st.activeHand[p]]);
         const action = hv.total >= 17 || !acts.includes('hit') ? 'stand' : 'hit';
-        expect(m.action(turn, action).ok).toBe(true);
+        expect(m.action(p, action).ok).toBe(true);
       } else {
         expect(m.holds(0, NO_HOLD).ok).toBe(true);
         expect(m.holds(1, NO_HOLD).ok).toBe(true);
@@ -88,6 +91,28 @@ function playToEnd(m: Match, onSettling?: (m: Match) => void): ('bj' | 'jobj')[]
     }
   }
   return games;
+}
+
+/** One step of the trivial policy (no assertions on hand bookkeeping). */
+function playOneStep(m: Match): void {
+  const s = m.state;
+  if (s.phase === 'playing' && s.hand) {
+    if (s.hand.game === 'bj') {
+      const st = s.hand.state as TBJState;
+      const p: 0 | 1 = !st.playerDone[0] ? 0 : 1;
+      const acts = legalActionsBJ(st, p);
+      const hv = handValue(st.hands[p][st.activeHand[p]]);
+      m.action(p, hv.total >= 17 || !acts.includes('hit') ? 'stand' : 'hit');
+    } else {
+      m.holds(0, NO_HOLD);
+      m.holds(1, NO_HOLD);
+      m.ready(0);
+      m.ready(1);
+    }
+  } else if (s.phase === 'settling') {
+    m.ready(0);
+    m.ready(1);
+  }
 }
 
 // --- protocol ------------------------------------------------------------------
@@ -109,39 +134,75 @@ describe('tournament protocol', () => {
   });
 });
 
-// --- shared-deck fairness ---------------------------------------------------------
+// --- duplicate-deck fairness ---------------------------------------------------------
 
-describe('shared-deck fairness', () => {
-  it('blackjack deals from ONE deck: no card appears twice', () => {
-    const m = newMatch(11);
-    expect(m.start().ok).toBe(true);
+describe('duplicate-deck fairness', () => {
+  it('blackjack duplicates one shuffled deck: identical initial cards and 52 unique cards per table', () => {
+    const m = bjInPlay(11);
     const st = m.state.hand!.state as TBJState;
-    const all: Card[] = [
-      ...st.hands[0].flatMap((h) => h.cards),
-      ...st.hands[1].flatMap((h) => h.cards),
-      st.dealerUp,
-      st.dealerHole,
-      ...st.dealerDrawn,
-    ];
-    expect(new Set(all).size).toBe(all.length);
-    expect(all.length + st.deck.length).toBe(52);
+    // Both players receive the exact same starting hand and remaining deck copy.
+    expect(st.hands[0][0].cards).toEqual(st.hands[1][0].cards);
+    expect(st.decks[0]).toEqual(st.decks[1]);
+    expect(st.decks[0]).toHaveLength(48);
+
+    // Diverge play: player 0 hits (if allowed) then stands; player 1 stands immediately.
+    if (legalActionsBJ(st, 0).includes('hit')) m.action(0, 'hit');
+    if (!st.playerDone[0]) m.action(0, 'stand');
+    m.action(1, 'stand');
+    expect(st.phase).toBe('settled');
+
+    // On each player's table (their hands + shared dealer), no card appears twice
+    // and dealt + remaining deck === 52.
+    for (const p of [0, 1] as const) {
+      const tableCards: Card[] = [
+        ...st.hands[p].flatMap((h) => h.cards),
+        st.dealerUp,
+        st.dealerHole,
+        ...st.dealerDrawn,
+      ];
+      expect(new Set(tableCards).size).toBe(tableCards.length);
+      expect(tableCards.length + st.decks[p].length).toBe(52);
+    }
   });
 
-  it('jacks or better deals 5+5 from ONE deck', () => {
+  it('jacks or better duplicates one shuffled deck: identical initial 5 cards and independent draws', () => {
     const m = newMatch(12, 1, 'jobj');
     expect(m.start().ok).toBe(true);
     const st = m.state.hand!.state as TJOBState;
-    const dealt = [...st.initial[0], ...st.initial[1]];
-    expect(dealt).toHaveLength(10);
-    expect(new Set(dealt).size).toBe(10);
+    expect(st.initial[0]).toHaveLength(5);
+    expect(st.initial[0]).toEqual(st.initial[1]);
     expect(st.hand[0]).toEqual(st.initial[0]);
     expect(st.hand[1]).toEqual(st.initial[1]);
-    expect(st.deck).toHaveLength(42);
+    expect(st.decks[0]).toEqual(st.decks[1]);
+    expect(st.decks[0]).toHaveLength(47);
+
+    // Player 0 discards slot 0 only; Player 1 discards slots 0 and 1.
+    // Player 0's drawn card must match Player 1's first drawn card (same duplicated deck).
+    expect(m.ready(0, [false, true, true, true, true]).ok).toBe(true);
+    expect(m.ready(1, [false, false, true, true, true]).ok).toBe(true);
+    expect(st.phase).toBe('settled');
+    expect(st.drawn[0]).toHaveLength(1);
+    expect(st.drawn[1]).toHaveLength(2);
+    expect(st.drawn[0][0]).toBe(st.drawn[1][0]);
+
+    for (const p of [0, 1] as const) {
+      const all = [...st.initial[p], ...st.drawn[p]];
+      expect(new Set(all).size).toBe(all.length);
+      expect(all.length + st.decks[p].length).toBe(52);
+    }
+  });
+
+  it('identical strategy by both players finishes in an exact tie across a full match', () => {
+    const m = newMatch(99, 1, 'both');
+    m.start();
+    const games = playToEnd(m);
+    expect(games).toHaveLength(HANDS_PER_ROUND);
+    expect(m.state.players[0].credits).toBe(m.state.players[1].credits);
+    expect(m.state.winner).toBeNull();
   });
 
   it('both players start at 500 and post the fixed bet at deal', () => {
-    const m = newMatch(13);
-    m.start();
+    const m = bjInPlay(13);
     expect(m.state.players[0].credits).toBe(TOURNAMENT_START_CREDITS - TOURNAMENT_BET);
     expect(m.state.players[1].credits).toBe(TOURNAMENT_START_CREDITS - TOURNAMENT_BET);
   });
@@ -196,28 +257,6 @@ describe('full match simulation', () => {
   });
 });
 
-/** One step of the trivial policy (no assertions on hand bookkeeping). */
-function playOneStep(m: Match): void {
-  const s = m.state;
-  if (s.phase === 'playing' && s.hand) {
-    if (s.hand.game === 'bj') {
-      const st = s.hand.state as TBJState;
-      const turn = st.turn!;
-      const acts = legalActionsBJ(st);
-      const hv = handValue(st.hands[turn][st.activeHand]);
-      m.action(turn, hv.total >= 17 || !acts.includes('hit') ? 'stand' : 'hit');
-    } else {
-      m.holds(0, NO_HOLD);
-      m.holds(1, NO_HOLD);
-      m.ready(0);
-      m.ready(1);
-    }
-  } else if (s.phase === 'settling') {
-    m.ready(0);
-    m.ready(1);
-  }
-}
-
 // --- elimination / forfeits / draws ------------------------------------------------------
 
 describe('elimination and forfeits', () => {
@@ -250,10 +289,10 @@ describe('elimination and forfeits', () => {
     // Play the current hand out to the settle screen…
     while (m.state.phase === 'playing') {
       const st = m.state.hand!.state as TBJState;
-      const turn = st.turn!;
-      const acts = legalActionsBJ(st);
-      const hv = handValue(st.hands[turn][st.activeHand]);
-      m.action(turn, hv.total >= 17 || !acts.includes('hit') ? 'stand' : 'hit');
+      const p: 0 | 1 = !st.playerDone[0] ? 0 : 1;
+      const acts = legalActionsBJ(st, p);
+      const hv = handValue(st.hands[p][st.activeHand[p]]);
+      m.action(p, hv.total >= 17 || !acts.includes('hit') ? 'stand' : 'hit');
     }
     // …then pretend it was the last hand of the match with an even score.
     m.state.handCounter = m.totalHands;
@@ -287,49 +326,56 @@ describe('elimination and forfeits', () => {
   });
 });
 
-// --- credit gating -------------------------------------------------------------------------
+// --- credit gating & simultaneous blackjack actions ------------------------------------------
 
-describe('credit gating', () => {
+describe('credit gating and simultaneous blackjack', () => {
   it('double is refused (and never deducted) when credits are short', () => {
     const m = bjInPlay(28);
     const s = m.state;
     const st = s.hand!.state as TBJState;
-    const turn = st.turn!;
-    expect(legalActionsBJ(st)).toContain('double');
-    s.players[turn].credits = 3; // short of the 5-credit hand
-    const r = m.action(turn, 'double');
+    expect(legalActionsBJ(st, 0)).toContain('double');
+    s.players[0].credits = 3; // short of the 5-credit hand
+    const r = m.action(0, 'double');
     expect(r.ok).toBe(false);
     expect(r.error).toBe('not-enough-credits');
-    expect(s.players[turn].credits).toBe(3);
-    expect(st.hands[turn][st.activeHand].bet).toBe(TOURNAMENT_BET);
+    expect(s.players[0].credits).toBe(3);
+    expect(st.hands[0][st.activeHand[0]].bet).toBe(TOURNAMENT_BET);
   });
 
   it('a funded double deducts exactly one extra bet', () => {
     const m = bjInPlay(29);
     const s = m.state;
     const st = s.hand!.state as TBJState;
-    const turn = st.turn!;
-    expect(legalActionsBJ(st)).toContain('double');
-    s.players[turn].credits = 100;
-    expect(m.action(turn, 'double').ok).toBe(true);
-    expect(s.players[turn].credits).toBe(100 - TOURNAMENT_BET);
-    expect(st.hands[turn][0].bet).toBe(TOURNAMENT_BET * 2);
+    expect(legalActionsBJ(st, 0)).toContain('double');
+    s.players[0].credits = 100;
+    expect(m.action(0, 'double').ok).toBe(true);
+    expect(s.players[0].credits).toBe(100 - TOURNAMENT_BET);
+    expect(st.hands[0][0].bet).toBe(TOURNAMENT_BET * 2);
   });
 
-  it('a player cannot act out of turn', () => {
+  it('both players can act simultaneously in any order, and cannot act once done', () => {
     const m = bjInPlay(30);
     const st = m.state.hand!.state as TBJState;
-    const wrong = (1 - st.turn!) as 0 | 1;
-    const r = m.action(wrong, 'stand');
+    // Guest (player 1) can act before Host (player 0).
+    expect(m.action(1, 'stand').ok).toBe(true);
+    expect(st.playerDone).toEqual([false, true]);
+    expect(m.state.phase).toBe('playing');
+
+    // Guest cannot act again once done.
+    const r = m.action(1, 'stand');
     expect(r.ok).toBe(false);
-    expect(r.error).toBe('not-your-turn');
+    expect(r.error).toBe('hand-done');
+
+    // Host finishing settles the hand.
+    expect(m.action(0, 'stand').ok).toBe(true);
+    expect(m.state.phase).toBe('settling');
   });
 });
 
 // --- view filtering ----------------------------------------------------------------------------
 
 describe('view filtering (hidden cards never cross the wire)', () => {
-  it('blackjack hides the dealer hole and the opponent until settle', () => {
+  it('blackjack hides dealer hole and opponent actions/credits until settle', () => {
     const m = bjInPlay(31);
     const st = m.state.hand!.state as TBJState;
     const v0 = m.view(0);
@@ -340,6 +386,10 @@ describe('view filtering (hidden cards never cross the wire)', () => {
     expect(v1.bj!.dealerHole).toBeNull();
     expect(v0.bj!.dealerDrawn).toHaveLength(0);
     expect(v1.bj!.dealerDrawn).toHaveLength(0);
+
+    // Both players have legal actions simultaneously.
+    expect(v0.bj!.legalActions.length).toBeGreaterThan(0);
+    expect(v1.bj!.legalActions.length).toBeGreaterThan(0);
 
     // Each view hides the *other* player's cards.
     for (const [v, other] of [
@@ -352,7 +402,7 @@ describe('view filtering (hidden cards never cross the wire)', () => {
         expect(h.total).toBeNull();
         expect(h.result).toBeNull();
         expect(h.net).toBeNull();
-        expect(h.cardCount).toBeGreaterThan(0);
+        expect(h.cardCount).toBe(2);
       }
     }
 
@@ -360,32 +410,26 @@ describe('view filtering (hidden cards never cross the wire)', () => {
     expect(v0.bj!.hands[0][0].hidden).toBe(false);
     expect(v0.bj!.hands[0][0].total).toBe(handValue(st.hands[0][0]).total);
 
-    // Legal actions only for whoever is to act.
-    const turn = st.turn!;
-    if (turn === 0) {
-      expect(v0.bj!.legalActions.length).toBeGreaterThan(0);
-      expect(v1.bj!.legalActions).toHaveLength(0);
-    } else {
-      expect(v0.bj!.legalActions).toHaveLength(0);
-      expect(v1.bj!.legalActions.length).toBeGreaterThan(0);
-    }
+    // If player 1 doubles while player 0 hasn't finished, player 0 must NOT see
+    // player 1's 3rd card, doubled bet, or credit drop yet (only done: true).
+    const preCredits1 = v0.players[1].credits;
+    expect(m.action(1, 'double').ok).toBe(true);
+    const v0Mid = m.view(0);
+    expect(v0Mid.bj!.done).toEqual([false, true]);
+    expect(v0Mid.bj!.hands[1]).toHaveLength(1);
+    expect(v0Mid.bj!.hands[1][0].cardCount).toBe(2);
+    expect(v0Mid.bj!.hands[1][0].bet).toBe(TOURNAMENT_BET);
+    expect(v0Mid.players[1].credits).toBe(preCredits1);
 
-    // Settle → everything revealed.
-    while (m.state.phase === 'playing') {
-      const stt = m.state.hand!.state as TBJState;
-      const t = stt.turn!;
-      const acts = legalActionsBJ(stt);
-      const hv = handValue(stt.hands[t][stt.activeHand]);
-      m.action(t, hv.total >= 17 || !acts.includes('hit') ? 'stand' : 'hit');
-    }
+    // Settle → everything revealed (including player 1's 3 cards and doubled bet).
+    expect(m.action(0, 'stand').ok).toBe(true);
     const v0s = m.view(0);
     expect(v0s.bj!.dealerHole).not.toBeNull();
-    for (const h of v0s.bj!.hands[1]) {
-      expect(h.hidden).toBe(false);
-      expect(h.cards).toHaveLength(h.cardCount);
-      expect(h.result).not.toBeNull();
-      expect(h.net).not.toBeNull();
-    }
+    expect(v0s.bj!.hands[1][0].hidden).toBe(false);
+    expect(v0s.bj!.hands[1][0].cards).toHaveLength(3);
+    expect(v0s.bj!.hands[1][0].bet).toBe(TOURNAMENT_BET * 2);
+    expect(v0s.bj!.hands[1][0].result).not.toBeNull();
+    expect(v0s.bj!.hands[1][0].net).not.toBeNull();
   });
 
   it('jacks or better hides the opponent hand and holds until settle', () => {
@@ -419,32 +463,24 @@ describe('view filtering (hidden cards never cross the wire)', () => {
 // --- jacks or better engine ----------------------------------------------------------------------
 
 describe('jacks or better engine', () => {
-  it('deals alternately and pays a royal 800/coin at max bet', () => {
-    // Pop order (deck is drawn from the end): p0, p1, p0, p1, …
-    // Give p0 A♠ K♠ Q♠ J♠ 10♠ (a royal), p1 five unrelated cards.
+  it('deals identical hands from duplicated decks and rewards better holds', () => {
+    // Top of deck (pop order): A♠ K♠ Q♠ J♠ 10♠ (dealt royal), then 3♣ 5♦ 7♥ 9♠ J♣ (high card draws).
     const royal: Card[] = [51, 47, 43, 39, 35]; // A K Q J 10 of spades
-    // 3♣ 5♦ 7♥ 9♠ J♣ — distinct ranks, no straight, mixed suits → high card.
-    const fillers: Card[] = [4, 13, 22, 31, 36];
-    const popOrder: Card[] = [
-      royal[0], fillers[0],
-      royal[1], fillers[1],
-      royal[2], fillers[2],
-      royal[3], fillers[3],
-      royal[4], fillers[4],
-    ];
+    const fillers: Card[] = [4, 13, 22, 31, 36]; // 3♣ 5♦ 7♥ 9♠ J♣
+    const popOrder: Card[] = [...royal, ...fillers];
     const used = new Set(popOrder);
     const deck = [...freshDeck().filter((c) => !used.has(c)), ...[...popOrder].reverse()];
     expect(deck).toHaveLength(52);
     expect(new Set(deck).size).toBe(52);
 
-    const st = dealJOB(deck, [5, 5], 0);
+    const st = dealJOB(deck, [5, 5]);
     expect(st.initial[0]).toEqual(royal);
-    expect(st.initial[1]).toEqual(fillers);
+    expect(st.initial[1]).toEqual(royal);
 
-    // Both stand pat → no draws.
+    // Player 0 holds the royal; Player 1 foolishly discards everything and draws fillers.
     setHolds(st, 0, [true, true, true, true, true]);
-    setHolds(st, 1, [true, true, true, true, true]);
-    settleJOB(st, 0);
+    setHolds(st, 1, [false, false, false, false, false]);
+    settleJOB(st);
 
     expect(st.phase).toBe('settled');
     expect(st.results![0].hand).toBe('royalFlush');
@@ -454,7 +490,7 @@ describe('jacks or better engine', () => {
     expect(st.results![1].payout).toBe(0);
     expect(st.results![1].net).toBe(-5);
     expect(st.drawn[0]).toHaveLength(0);
-    expect(st.drawn[1]).toHaveLength(0);
+    expect(st.drawn[1]).toEqual(fillers);
   });
 });
 
@@ -503,9 +539,44 @@ describe('seating and lifecycle', () => {
     });
     expect(m.state.phase).toBe('over');
     expect(m.start().ok).toBe(true);
-    expect(m.state.players[0].credits).toBe(TOURNAMENT_START_CREDITS - TOURNAMENT_BET);
-    expect(m.state.players[1].credits).toBe(TOURNAMENT_START_CREDITS - TOURNAMENT_BET);
-    expect(m.state.phase).toBe('playing');
+    // Credits are deducted on deal (or settled immediately on a dealer natural).
+    if (m.state.phase === 'playing') {
+      expect(m.state.players[0].credits).toBe(TOURNAMENT_START_CREDITS - TOURNAMENT_BET);
+      expect(m.state.players[1].credits).toBe(TOURNAMENT_START_CREDITS - TOURNAMENT_BET);
+    }
+    expect(['playing', 'settling']).toContain(m.state.phase);
+  });
+
+  it('lobby players show the starting stack before the match starts', () => {
+    const m = new Match('LOBBY', { rounds: 1, games: 'both' });
+    m.attach(0, 'Alice');
+    m.attach(1, 'Bob');
+    expect(m.view(0).players[0].credits).toBe(TOURNAMENT_START_CREDITS);
+    expect(m.view(0).players[1].credits).toBe(TOURNAMENT_START_CREDITS);
+  });
+
+  it('marks no-op holds, duplicate ready, and redundant detach as unchanged', () => {
+    const m = newMatch(34, 1, 'jobj');
+    m.start();
+    // Initial holds are all false — sending all false is a no-op.
+    expect(m.holds(0, [false, false, false, false, false])).toEqual({ ok: true, changed: false });
+    // Real hold change mutates state; repeating the same holds is a no-op.
+    expect(m.holds(0, [true, false, true, false, false])).toEqual({ ok: true });
+    expect(m.holds(0, [true, false, true, false, false])).toEqual({ ok: true, changed: false });
+    // First confirm mutates; second confirm is a no-op; editing holds after confirm fails.
+    expect(m.ready(0)).toEqual({ ok: true });
+    expect(m.ready(0)).toEqual({ ok: true, changed: false });
+    expect(m.holds(0, [false, false, false, false, false]).ok).toBe(false);
+    // Opponent can submit holds and confirm in a single ready(role, holds) call.
+    expect(m.ready(1, [true, true, false, false, false])).toEqual({ ok: true });
+    expect(m.state.phase).toBe('settling');
+    expect((m.state.hand!.state as TJOBState).held[1]).toEqual([true, true, false, false, false]);
+    // Duplicate settling ready is a no-op.
+    expect(m.ready(0)).toEqual({ ok: true });
+    expect(m.ready(0)).toEqual({ ok: true, changed: false });
+    // Redundant detach returns false.
+    expect(m.detach(0)).toBe(true);
+    expect(m.detach(0)).toBe(false);
   });
 });
 
@@ -513,20 +584,107 @@ describe('seating and lifecycle', () => {
 
 describe('tournament blackjack engine', () => {
   it('a dealer natural ends the hand before anyone acts', () => {
-    // Build a deck whose last 6 pops are: p0 A♠, p1 2♣, p0 K♥, p1 3♦, dealer A♥, dealer 9♣
-    // → dealer has A + 9 = not natural; instead give dealer A♠ + K♥.
-    // Pop order: p0[0], p1[0], p0[1], p1[1], up, hole.
-    // p0: A♠(51) + K♥(46) = 21 natural? isBlackjack needs 2 cards A+10JQK → yes!
-    // To avoid a *player* natural we want dealer A+K: pop order
-    //   p0: 2♣(0), 3♦(5)  p1: 4♥(8), 5♠(12)  up: A♠(51)  hole: K♥(46)
-    const popOrder: Card[] = [0, 5, 8, 12, 51, 46];
+    // Pop order from each duplicated deck: pCard1, pCard2, dealerUp, dealerHole.
+    // Player: 2♣(0) + 3♦(5) = 5; Dealer: A♠(51) + K♥(46) = natural BJ.
+    const popOrder: Card[] = [0, 5, 51, 46];
     const deck = [...freshDeck().filter((c) => !popOrder.includes(c)), ...[...popOrder].reverse()];
-    const st = dealBJ(deck, [5, 5], 0);
+    const st = dealBJ(deck, [5, 5]);
     expect(st.dealerBJ).toBe(true);
     expect(st.phase).toBe('settled');
-    // Nobody acted; both hands lost (no player naturals).
+    // Both players got the same hand and lost to the dealer natural.
+    expect(st.hands[0][0].cards).toEqual([0, 5]);
+    expect(st.hands[1][0].cards).toEqual([0, 5]);
     expect(st.hands[0][0].result).toBe('lose');
     expect(st.hands[1][0].result).toBe('lose');
     expect(st.nets).toEqual([-5, -5]);
+  });
+
+  it('divergent hits draw from each player duplicate deck while dealer draws from the opposite end', () => {
+    // Player starting hand: 7♣(20) + 5♣(12) = 12.
+    // Dealer starting hand: 10♣(32) + 6♣(16) = 16 (must draw 1 card).
+    // Next card at top of deck (for player hits): 9♣(28) → 12 + 9 = 21!
+    // Card at bottom of deck (for dealer draw): 2♣(0) → 16 + 2 = 18!
+    const topPop: Card[] = [20, 12, 32, 16, 28]; // p1, p2, dUp, dHole, first hit
+    const bottomShift: Card[] = [0]; // dealer's draw
+    const used = new Set([...topPop, ...bottomShift]);
+    const middle = freshDeck().filter((c) => !used.has(c));
+    const deck = [...bottomShift, ...middle, ...[...topPop].reverse()];
+    expect(deck).toHaveLength(52);
+
+    const st = dealBJ(deck, [5, 5]);
+    // Player 0 hits 12 vs 10 (gets 9 → 21, auto-done); Player 1 stands on 12.
+    actBJ(st, 0, 'hit');
+    expect(st.playerDone).toEqual([true, false]);
+    actBJ(st, 1, 'stand');
+    expect(st.phase).toBe('dealer');
+    settleBJ(st);
+
+    expect(st.phase).toBe('settled');
+    expect(st.dealerDrawn).toEqual([0]); // dealer got 18
+    expect(st.hands[0][0].result).toBe('win'); // 21 beats 18 (pays 2:1!)
+    expect(st.hands[1][0].result).toBe('lose'); // 12 loses to 18
+    expect(st.nets).toEqual([10, -5]);
+  });
+
+  it('awards winner full bankroll prize and loser 50% on match completion, increments matchId on rematch', () => {
+    const m = newMatch(23, 3, 'bj');
+    m.start();
+    expect(m.state.matchId).toBe(1);
+    expect(m.state.rewards).toBeNull();
+    while (m.state.phase === 'playing') {
+      const st = m.state.hand!.state as TBJState;
+      const p: 0 | 1 = !st.playerDone[0] ? 0 : 1;
+      m.action(p, 'stand');
+    }
+    // Simulate final hand with player 0 winning
+    m.state.handCounter = m.totalHands;
+    m.state.players[0].credits = 620;
+    m.state.players[1].credits = 510;
+    m.ready(0);
+    m.ready(1);
+    expect(m.state.phase).toBe('over');
+    expect(m.state.winner).toBe(0);
+    const expectedWin = 3 * TOURNAMENT_WIN_PRIZE_PER_ROUND;
+    const expectedLose = Math.round(expectedWin * TOURNAMENT_LOSE_PRIZE_RATIO);
+    expect(m.state.rewards).toEqual([expectedWin, expectedLose]);
+    expect(m.view(0).rewards).toEqual([expectedWin, expectedLose]);
+    expect(m.view(1).matchId).toBe(1);
+
+    // Rematch increments matchId and clears rewards
+    expect(m.start().ok).toBe(true);
+    expect(m.state.matchId).toBe(2);
+    expect(m.state.rewards).toBeNull();
+  });
+
+  it('awards equal 75% split prize on a draw', () => {
+    const m = newMatch(23, 1, 'bj');
+    m.start();
+    while (m.state.phase === 'playing') {
+      const st = m.state.hand!.state as TBJState;
+      const p: 0 | 1 = !st.playerDone[0] ? 0 : 1;
+      m.action(p, 'stand');
+    }
+    m.state.handCounter = m.totalHands;
+    m.state.players[0].credits = 500;
+    m.state.players[1].credits = 500;
+    m.ready(0);
+    m.ready(1);
+    expect(m.state.winner).toBeNull();
+    const expectedDraw = Math.round(TOURNAMENT_WIN_PRIZE_PER_ROUND * 0.75);
+    expect(m.state.rewards).toEqual([expectedDraw, expectedDraw]);
+  });
+
+  it('allows splitting mixed 10-value pairs (e.g. Q♦ K♦)', () => {
+    // Q♦ = (12-2)*4 + 1 = 41, K♦ = (13-2)*4 + 1 = 45, dealer 10♥ = 34, 7♣ = 20.
+    // Split draws: 8♣(24) and 9♣(28).
+    const popOrder: Card[] = [41, 45, 34, 20, 24, 28];
+    const deck = [...freshDeck().filter((c) => !popOrder.includes(c)), ...[...popOrder].reverse()];
+    const st = dealBJ(deck, [5, 5]);
+    expect(legalActionsBJ(st, 0)).toContain('split');
+
+    actBJ(st, 0, 'split');
+    expect(st.hands[0]).toHaveLength(2);
+    expect(st.hands[0][0].cards).toEqual([41, 24]); // Q♦ 8♣
+    expect(st.hands[0][1].cards).toEqual([45, 28]); // K♦ 9♣
   });
 });

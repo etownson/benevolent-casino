@@ -1,30 +1,55 @@
 /**
- * The casino floor — pick your machine. Two cabinets, one rebate meter,
- * free credits forever. The house edge is on the player's side; the only
- * risk is boredom.
+ * The Benevolence Casino Corporation grand floor.
+ * Showcases the player's self-worth progression toward BCC's HUGE ENORMOUS
+ * AWESOME PRIZE, rotating corporate prize teases, and the three glittering
+ * cabinets (Blackjack, Jacks or Better, and 2-Player Tournament).
  */
+import { useEffect, useState } from 'react';
 import { MachineProps } from './types';
-import { fmt } from './persist';
+import { fmt, PlayerProfile, START_BANKROLL } from './persist';
+import {
+  FLOOR_MARQUEE_TEASES,
+  getPrizeHype,
+  getSelfWorthTier,
+  TOTAL_REWARDS,
+} from './progression';
+import { TOURNAMENT_WIN_PRIZE_PER_ROUND } from '../net/protocol';
 import useHotkeys from './useHotkeys';
 
 export default function Floor({
   bankroll,
   rebate,
+  profile,
   onEnterBlackjack,
   onEnterVideoPoker,
   onEnterTournament,
   onRefill,
+  onOpenPrize,
+  onOpenCertificate,
+  onOpenSettings,
 }: {
   bankroll: number;
   rebate: MachineProps['rebate'];
+  profile: PlayerProfile;
   onEnterBlackjack: () => void;
   onEnterVideoPoker: () => void;
   onEnterTournament: () => void;
   onRefill: () => void;
+  onOpenPrize: () => void;
+  onOpenCertificate: () => void;
+  onOpenSettings: () => void;
 }) {
   // The tournament needs the Worker's /ws endpoint; GitHub Pages has none,
   // so the cabinet only appears where a server can actually answer.
   const canTournament = !location.hostname.endsWith('github.io');
+  const [marqueeIdx, setMarqueeIdx] = useState(0);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setMarqueeIdx((i) => (i + 1) % FLOOR_MARQUEE_TEASES.length);
+    }, 6500);
+    return () => window.clearInterval(id);
+  }, []);
 
   useHotkeys({
     b: onEnterBlackjack,
@@ -32,49 +57,159 @@ export default function Floor({
     ...(canTournament ? { t: onEnterTournament } : {}),
   });
 
+  const tier = getSelfWorthTier(bankroll, profile.goalCredits, profile.rewardsClaimed);
+  const hype = getPrizeHype(profile.rewardsClaimed);
+  const allWon = profile.rewardsClaimed >= TOTAL_REWARDS;
+  const readyToClaim = !allWon && bankroll >= profile.goalCredits;
+  const remaining = Math.max(0, Math.ceil(profile.goalCredits - bankroll));
+  const pct = Math.round(tier.progress * 100);
+  const displayName = profile.screenName || 'Valued Guest';
+
   return (
     <div className="floor">
-      <div className="floor-neon">
-        <span className="neon-line">BENEVOLENT</span>
-        <span className="neon-line neon-accent">CASINO CORP</span>
-        <span className="neon-sub">the house plays fair · really · verified by mathematics</span>
+      {/* Grand Illuminated Marquee */}
+      <div className="floor-marquee">
+        <div className="marquee-bulbs" aria-hidden="true" />
+        <div className="floor-neon">
+          <div className="floor-eyebrow">WELCOME TO THE GUILT-FREE PALACE, {displayName.toUpperCase()}</div>
+          <span className="neon-line">BENEVOLENCE</span>
+          <span className="neon-line neon-accent">CASINO CORPORATION</span>
+          <span className="neon-sub">
+            where the math is on your side · positive expected returns verified by simulation
+          </span>
+        </div>
+        <div className="marquee-ticker" key={marqueeIdx}>
+          <span className="marquee-ticker-dot">✦</span>
+          <span>{FLOOR_MARQUEE_TEASES[marqueeIdx]}</span>
+          <span className="marquee-ticker-dot">✦</span>
+        </div>
       </div>
 
+      {/* Self-Worth & Grand Prize Progress Showcase */}
+      <div className={`worth-showcase${readyToClaim ? ' worth-showcase-ready' : ''}`}>
+        <div className="worth-showcase-top">
+          <div className="worth-identity">
+            <span className="worth-badge-lg">{tier.badge}</span>
+            <div>
+              <div className="worth-player-row">
+                <span className="worth-player-name">{displayName}</span>
+                <span className="worth-tier-pill">{tier.label}</span>
+              </div>
+              <div className="worth-tier-sub">{tier.subtitle}</div>
+            </div>
+          </div>
+
+          <div className="worth-bankroll-block">
+            <div className="worth-bankroll-label">SELF-WORTH BALANCE</div>
+            <div className="worth-bankroll-num">{fmt(bankroll)} CR</div>
+          </div>
+        </div>
+
+        {!allWon ? (
+          <>
+            <div className="worth-goal-header">
+              <span>
+                🎯 TARGET: <b>{hype.headline}</b>
+              </span>
+              <span className="worth-goal-nums">
+                {fmt(bankroll)} / {fmt(profile.goalCredits)} CR ({pct}%)
+              </span>
+            </div>
+            <div className="worth-progress-track">
+              <div className="worth-progress-fill" style={{ width: `${pct}%` }} />
+              <div className="worth-progress-shine" />
+            </div>
+            <div className="worth-showcase-bottom">
+              <span className="worth-rewards-pips">
+                PRIZES CLAIMED:{' '}
+                {Array.from({ length: TOTAL_REWARDS }, (_, i) => (
+                  <span
+                    key={i}
+                    className={`reward-pip${i < profile.rewardsClaimed ? ' reward-pip-won' : ''}`}
+                    title={`Prize #${i + 1}`}
+                  >
+                    {i < profile.rewardsClaimed ? '★' : '☆'}
+                  </span>
+                ))}
+                <span className="worth-rewards-count">
+                  ({profile.rewardsClaimed}/{TOTAL_REWARDS})
+                </span>
+              </span>
+              {readyToClaim ? (
+                <button className="btn btn-primary worth-claim-btn" onClick={onOpenPrize}>
+                  🎁 CLAIM {hype.shortLabel} NOW!
+                </button>
+              ) : (
+                <span className="worth-remaining-note">
+                  Only <b>{fmt(remaining)} CR</b> more to prove your Ultimate Personal Worth!
+                </span>
+              )}
+            </div>
+          </>
+        ) : (
+          <div className="worth-family-banner">
+            <div>
+              <b>👑 OFFICIAL MEMBER OF THE BENEVOLENCE FAMILY™</b> · All 5 Grand Prizes &amp; all 7
+              Casino Themes unlocked! Our Relocation Concierge will be in touch about the “Resort”.
+            </div>
+            <div className="worth-family-actions">
+              <button className="btn btn-primary btn-small" onClick={onOpenCertificate}>
+                VIEW CERTIFICATE
+              </button>
+              <button className="btn btn-ghost btn-small" onClick={onOpenSettings}>
+                SWITCH THEME
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Casino Cabinets */}
       <div className="machines">
         <button className="machine-cabinet bj-cabinet" onClick={onEnterBlackjack}>
           <span className="keycap cabinet-key">B</span>
+          <div className="cabinet-crown">★ SIGNATURE TABLE ★</div>
           <div className="cabinet-screen">
             <div className="cabinet-title">BENEVOLENT BLACKJACK</div>
-            <div className="cabinet-pays">BLACKJACK PAYS 2 TO 1</div>
+            <div className="cabinet-pays">NATURAL 3:1 · ANY 21 PAYS 2:1</div>
+            <div className="cabinet-subpays">PLAYER WINS PUSHES ON 21!</div>
             <div className="cabinet-cards">
               <span className="mini-card">A♠</span>
               <span className="mini-card mini-red">K♥</span>
             </div>
           </div>
           <div className="cabinet-plaque">2 decks · S17 · DAS · late surrender · deep penetration</div>
-          <div className="cabinet-odds">player edge ≈ +1.5…2.5% with basic strategy</div>
+          <div className="cabinet-odds">player edge ≈ +15.3% with basic strategy</div>
         </button>
 
         <button className="machine-cabinet vp-cabinet-select" onClick={onEnterVideoPoker}>
           <span className="keycap cabinet-key">V</span>
+          <div className="cabinet-crown">★ SUPER-BOOSTED PAYS ★</div>
           <div className="cabinet-screen">
             <div className="cabinet-title">JACKS OR BETTER</div>
-            <div className="cabinet-pays">12/9 PAY TABLE</div>
+            <div className="cabinet-pays">2P 3× · TRIPS 4× · ST 5× · FL 9× · FH 12×</div>
+            <div className="cabinet-subpays">ROYAL 800×/COIN AT MAX · 1/2/5 CR DENOM</div>
             <div className="cabinet-cards">
               <span className="mini-card mini-red">J♥</span>
               <span className="mini-card">J♠</span>
+              <span className="mini-card mini-red">A♦</span>
             </div>
           </div>
-          <div className="cabinet-plaque">full house 12 · flush 9 · royal 800/coin at max</div>
-          <div className="cabinet-odds">return ≈ 106.24% with simple strategy</div>
+          <div className="cabinet-plaque">smooth low-variance wins · generous mid-tier payouts</div>
+          <div className="cabinet-odds">return ≈ 127.7% with simple strategy</div>
         </button>
 
         {canTournament && (
           <button className="machine-cabinet mp-cabinet" onClick={onEnterTournament}>
             <span className="keycap cabinet-key">T</span>
+            <div className="cabinet-crown">★ BANKROLL PRIZES ★</div>
             <div className="cabinet-screen">
-              <div className="cabinet-title">TOURNAMENT</div>
-              <div className="cabinet-pays">2 PLAYERS · SHARED DECK</div>
+              <div className="cabinet-title">2P TOURNAMENT</div>
+              <div className="cabinet-pays">
+                WIN +{TOURNAMENT_WIN_PRIZE_PER_ROUND} CR/RD · 2ND +
+                {Math.round(TOURNAMENT_WIN_PRIZE_PER_ROUND * 0.5)} CR/RD
+              </div>
+              <div className="cabinet-subpays">DUPLICATE DECK · CREDITS ADDED TO BANKROLL</div>
               <div className="cabinet-cards">
                 <span className="mini-card">A♠</span>
                 <span className="mini-card mini-red">K♥</span>
@@ -82,23 +217,21 @@ export default function Floor({
               </div>
             </div>
             <div className="cabinet-plaque">blackjack + jacks or better · 40 hands per round</div>
-            <div className="cabinet-odds">500 cr each · fixed 5 cr bets · most credits wins</div>
+            <div className="cabinet-odds">both players earn bankroll rewards!</div>
           </button>
         )}
       </div>
 
+      {/* Floor Footer */}
       <div className="floor-footer">
-        <div className="bankroll-big">
-          BANKROLL <b>{fmt(bankroll)}</b> CR
-        </div>
-        {bankroll <= 0 && (
-          <button className="btn btn-primary" onClick={onRefill}>
-            CLAIM 500 COMP CREDITS
+        {bankroll < 1 && (
+          <button className="btn btn-primary btn-big" onClick={onRefill}>
+            CLAIM {fmt(START_BANKROLL)} COMP DIGNITY CREDITS
           </button>
         )}
         <div className="rebate-summary">
-          rebate: {rebate.blockPlays}/20 plays · lifetime refunded {fmt(rebate.lifetimeRefunded)} cr ·
-          blocks completed {rebate.blocksCompleted}
+          universal loss rebate: {rebate.blockPlays}/20 plays · lifetime refunded{' '}
+          {fmt(rebate.lifetimeRefunded)} cr · blocks completed {rebate.blocksCompleted}
         </div>
         <div className="hotkey-hint">
           <b>B</b>lackjack · <b>V</b>ideo poker
@@ -108,7 +241,7 @@ export default function Floor({
               <b>T</b>ournament
             </>
           )}{' '}
-          · press <b>?</b> for all hotkeys
+          · press <b>?</b> for all hotkeys · click <b>⚙</b> for themes &amp; audio
         </div>
       </div>
     </div>

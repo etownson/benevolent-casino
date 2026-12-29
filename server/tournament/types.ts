@@ -6,7 +6,7 @@
 import { Card } from '../../src/core/cards';
 import { BlackjackAction, HandResult } from '../../src/core/blackjack/types';
 import { HandRank } from '../../src/core/videopoker/types';
-import { CurrentGame, GameSel, MatchPhase } from '../../src/net/protocol';
+import { CurrentGame, GameSel, MatchPhase, TOURNAMENT_START_CREDITS } from '../../src/net/protocol';
 
 export interface PlayerState {
   name: string;
@@ -33,16 +33,23 @@ export interface TBJHand {
 }
 
 export interface TBJState {
-  /** Shared single deck; draw with pop(). Empty when exhausted (shouldn't happen). */
-  deck: Card[];
+  /** Per-player duplicate copies of the hand's shuffled 52-card deck.
+   *  Each player draws from the top (pop()) of their own copy; the shared
+   *  dealer draws from the opposite end (shift()) of both copies so both
+   *  players face the exact same dealer total with zero duplicate cards. */
+  decks: [Card[], Card[]];
+  /** Initial stake posted at deal per player (used to mask opponent mid-hand
+   *  doubles/splits until settlement). */
+  bets: [number, number];
   dealerUp: Card;
   dealerHole: Card;
   dealerDrawn: Card[];
   /** hands[playerIndex] = that player's (possibly split) hands. */
   hands: [TBJHand[], TBJHand[]];
-  /** Whose turn to act; null once both are done (dealer/settled). */
-  turn: 0 | 1 | null;
-  activeHand: number;
+  /** Per-player active hand index (for split hands). */
+  activeHand: [number, number];
+  /** Whether each player has finished acting on all of their hands. */
+  playerDone: [boolean, boolean];
   phase: 'player' | 'dealer' | 'settled';
   dealerBJ: boolean;
   peeked: boolean;
@@ -57,10 +64,11 @@ export interface TJOBResult {
 }
 
 export interface TJOBState {
-  deck: Card[];
+  /** Per-player duplicate copies of the hand's shuffled 52-card deck. */
+  decks: [Card[], Card[]];
   /** Wager per player (credits committed at deal; all-in if < TOURNAMENT_BET). */
   coins: [number, number];
-  /** As dealt (5 each). */
+  /** As dealt (5 each — identical for both players). */
   initial: [Card[], Card[]];
   /** Current cards after the draw. */
   hand: [Card[], Card[]];
@@ -76,6 +84,8 @@ export type ActiveHand =
 
 export interface MatchState {
   roomId: string;
+  /** Incremented each time a match starts (rematches get a new id for reward deduplication). */
+  matchId: number;
   config: { rounds: number; games: GameSel };
   phase: MatchPhase;
   /** players[0] = host, players[1] = guest. */
@@ -86,19 +96,19 @@ export interface MatchState {
   round: number;
   /** 1-based hand index within the round (1..HANDS_PER_ROUND). */
   handInRound: number;
-  /** Who acts/deals first this hand — alternates every hand for fairness. */
-  firstActor: 0 | 1;
   /** Monotonic hand counter across the whole match (drives the RNG seed). */
   handCounter: number;
   hand: ActiveHand | null;
   winner: 0 | 1 | null;
   winReason: string | null;
+  /** Bankroll credits awarded to [host, guest] once the match ends. */
+  rewards: [number, number] | null;
 }
 
 export function makePlayer(name: string): PlayerState {
   return {
     name,
-    credits: 0, // set by createMatch from the shared constant
+    credits: TOURNAMENT_START_CREDITS,
     connected: false,
     ready: false,
     holdsConfirmed: false,

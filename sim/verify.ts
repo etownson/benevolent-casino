@@ -24,12 +24,12 @@ import { freshDeck, Card } from '../src/core/cards';
 import { shuffle } from '../src/core/rng';
 import { classify } from '../src/core/videopoker/classify';
 import { HandRank } from '../src/core/videopoker/types';
-import { JOB_12_9, JOB_9_6, PayTable, payoutFor } from '../src/core/videopoker/types';
+import { JOB_BENEVOLENT, JOB_9_6, PayTable, payoutFor } from '../src/core/videopoker/types';
 import { makeState as makeVpState, playHandAuto } from '../src/core/videopoker/engine';
 import { recommendHolds } from '../src/core/videopoker/strategy';
 import { makeState as makeBjState, startRound, playRoundAuto, legalActions } from '../src/core/blackjack/engine';
 import { basicStrategy } from '../src/core/blackjack/strategy';
-import { BlackjackAction, DEFAULT_BJ_CONFIG } from '../src/core/blackjack/types';
+import { BlackjackConfig, DEFAULT_BJ_CONFIG, STANDARD_BJ_CONFIG } from '../src/core/blackjack/types';
 import { makeRebateState, recordPlay, BLOCK_SIZE } from '../src/core/rebate';
 
 const args = process.argv.slice(2);
@@ -220,22 +220,20 @@ function runJobAnchors() {
     check(`freq ${rank}`, Math.abs(observed - p) < tol, `${(observed * 100).toFixed(4)}% vs ${(p * 100).toFixed(4)}% (±${(tol * 100).toFixed(4)}pp)`);
   }
 
-  console.log(`\n== JoB 12/9 launch table (N=${JOB_N.toLocaleString()}, same deals) ==`);
-  const r129 = runVp(JOB_12_9, JOB_N, DEAL_SEED, perfectHolds, false);
-  const ret129 = r129.totalNet / (r129.hands * BET) + 1;
-  // Wizard-consistent 12/9 return: 9/6 simple + 3×(pFH + pFL) = 99.459% + 6.78pp
-  // = 106.24%. (Design-phase sims reported +5.8% raw under "near-perfect" play;
-  // both are inside the tolerance below.)
-  const EXPECT_129 = WIZARD_96_RETURN + 3 * (0.011517 + 0.011087);
-  const se129 = returnSE(r129.counts, r129.hands, BET, JOB_12_9);
-  const tol129 = Math.max(0.02, 4 * se129);
-  check('12/9 return ≈ +6.2% EV', Math.abs(ret129 - EXPECT_129) < tol129, `${(ret129 * 100).toFixed(3)}% vs ${(EXPECT_129 * 100).toFixed(3)}% (±${(tol129 * 100).toFixed(2)}pp)`);
-  // Paired delta: same deals, and the royal pays identically on both tables at
-  // max coins, so the delta is immune to royal-flush noise. Only FH/FL frequency
-  // sampling contributes (SE ≈ 0.09pp at 100k).
-  const delta = ret129 - ret96;
-  check('12/9 − 9/6 paired delta ≈ +6.8pp', delta > 0.05 && delta < 0.085, `+${(delta * 100).toFixed(3)}pp`);
-  return { ret96, ret129 };
+  console.log(`\n== Benevolent JoB launch table (12/9/5/4/3, N=${JOB_N.toLocaleString()}, same deals) ==`);
+  const rBen = runVp(JOB_BENEVOLENT, JOB_N, DEAL_SEED, perfectHolds, false);
+  const retBen = rBen.totalNet / (rBen.hands * BET) + 1;
+  // Wizard-consistent Benevolent return: 9/6 simple + 1×(p2P + p3K + pST) + 3×(pFL + pFH)
+  const EXPECT_BEN =
+    WIZARD_96_RETURN +
+    (0.129552 + 0.074543 + 0.010637) +
+    3 * (0.011517 + 0.011087);
+  const seBen = returnSE(rBen.counts, rBen.hands, BET, JOB_BENEVOLENT);
+  const tolBen = Math.max(0.02, 4 * seBen);
+  check('Benevolent JoB return ≈ 127.7%', Math.abs(retBen - EXPECT_BEN) < tolBen, `${(retBen * 100).toFixed(3)}% vs ${(EXPECT_BEN * 100).toFixed(3)}% (±${(tolBen * 100).toFixed(2)}pp)`);
+  const delta = retBen - ret96;
+  check('Benevolent − 9/6 paired delta ≈ +28.3pp', delta > 0.26 && delta < 0.31, `+${(delta * 100).toFixed(3)}pp`);
+  return { ret96, retBen };
 }
 
 // ---------------------------------------------------------------------------
@@ -245,11 +243,10 @@ function runJobAnchors() {
 function runBj(
   n: number,
   seed: number,
-  opts: { errorRate?: number; withRebate?: boolean; bet?: number; pays?: number } = {}
+  opts: { errorRate?: number; withRebate?: boolean; bet?: number; config?: BlackjackConfig } = {}
 ) {
-  const { errorRate = 0, withRebate = false, bet = BET, pays } = opts;
+  const { errorRate = 0, withRebate = false, bet = BET, config = DEFAULT_BJ_CONFIG } = opts;
   const rng = mulberry32(seed);
-  const config = pays ? { ...DEFAULT_BJ_CONFIG, blackjackPays: pays } : DEFAULT_BJ_CONFIG;
   const state = makeBjState(config, rng);
   const rebate = makeRebateState();
   let totalNet = 0;
@@ -274,43 +271,32 @@ function runBj(
 }
 
 function runBjAnchors() {
-  // Control and basic share a seed → identical deals → the 2:1 − 3:2 delta is
-  // EXACTLY 0.5 × P(player natural, dealer not) with zero sampling noise
-  // (exact combinatorial value: 0.5 × (256/5356 − both-natural push) ≈ +2.29pp).
-  const control = runBj(BJ_N, DEAL_SEED + 1, { pays: 1.5 });
-  const basic = runBj(BJ_N, DEAL_SEED + 1);
+  const control = runBj(BJ_N, DEAL_SEED + 1, { config: STANDARD_BJ_CONFIG });
+  const basic = runBj(BJ_N, DEAL_SEED + 1, { config: DEFAULT_BJ_CONFIG });
 
-  console.log(`\n== Blackjack 3:2 control (N=${BJ_N.toLocaleString()}, S17 DAS LS peek, bet ${BET}) ==`);
-  // Absolute level must sit in the published 2-deck S17 DAS LS peek house-edge
-  // range (≈ −0.3…−0.5%/hand) ± 4 sampling SE (≈ ±1.3pp at 100k, ±0.7pp at
-  // 300k). A positive reading here would mean the settlement is rigged/generous.
+  console.log(`\n== Blackjack 3:2 standard control (N=${BJ_N.toLocaleString()}, S17 DAS LS peek, bet ${BET}) ==`);
   const cLo = QUICK ? -1.7 : -1.1;
   const cHi = QUICK ? 1.0 : 0.4;
   check('3:2 control in published house-edge range', control.evPct > cLo && control.evPct < cHi, `${control.evPct.toFixed(3)}%/hand (band ${cLo}…${cHi})`);
 
-  console.log(`\n== Blackjack basic strategy (N=${BJ_N.toLocaleString()}, 2:1 peek S17 DAS LS, bet ${BET}) ==`);
+  console.log(`\n== Benevolent Blackjack basic strategy (N=${BJ_N.toLocaleString()}, 3:1 BJ, 2:1 any 21, win 21 push) ==`);
   const delta = basic.evPct - control.evPct;
-  check('2:1 − 3:2 delta = +2.29pp exact', delta > 2.15 && delta < 2.45, `+${delta.toFixed(3)}pp (exact ≈ +2.29pp)`);
-  // 2:1 launch rule = 3:2 control + ≈2.3pp → verified value ≈ +1.9%/hand.
-  // (The planning-phase "+1.23%/hand" figure was a per-wagered-unit convention
-  // from the design sims; the in-repo verification is the source of truth.
-  // Exact deterministic pins live in the vitest suite.)
-  const lo = QUICK ? 0.5 : 1.0;
-  const hi = QUICK ? 3.4 : 2.9;
-  check('basic EV ≈ +1.9%/hand', basic.evPct > lo && basic.evPct < hi, `${basic.evPct.toFixed(3)}%/hand (band ${lo}…${hi})`);
+  check('Benevolent − 3:2 delta ≈ +15…16pp', delta > 14.0 && delta < 17.5, `+${delta.toFixed(3)}pp`);
+  const lo = QUICK ? 13.0 : 13.8;
+  const hi = QUICK ? 17.5 : 16.8;
+  check('basic EV ≈ +15.3%/hand', basic.evPct > lo && basic.evPct < hi, `${basic.evPct.toFixed(3)}%/hand (band ${lo}…${hi})`);
 
   console.log(`\n== Blackjack 10%-error play ==`);
   const err = runBj(BJ_N, DEAL_SEED + 2, { errorRate: 0.1, withRebate: true });
-  check('error EV ≈ −5%/hand', err.evPct < -3 && err.evPct > -7.5, `${err.evPct.toFixed(3)}%/hand`);
-  check('rebate keeps error play negative', err.rebateEvPct < 0, `with rebate: ${err.rebateEvPct.toFixed(3)}%/hand`);
+  check('error play loses EV vs perfect basic strategy', err.evPct < basic.evPct - 4, `${err.evPct.toFixed(3)}%/hand vs basic ${basic.evPct.toFixed(3)}%/hand`);
 }
 
 // ---------------------------------------------------------------------------
-// 4. Skill gradient on 12/9 (the softened-gate map)
+// 4. Skill gradient on Benevolent JoB (the softened-gate map)
 // ---------------------------------------------------------------------------
 
 function runGradient() {
-  console.log(`\n== Skill gradient on 12/9 JoB (N=${GRAD_N.toLocaleString()} per model, bet ${BET}) ==`);
+  console.log(`\n== Skill gradient on Benevolent JoB (N=${GRAD_N.toLocaleString()} per model, bet ${BET}) ==`);
   const models: Array<[string, HoldFn]> = [
     ['perfect', perfectHolds],
     ['10% slips', slipHolds(0.1)],
@@ -319,27 +305,21 @@ function runGradient() {
   ];
   console.log('  model        raw EV/hand   +rebate EV/hand');
   for (const [name, holds] of models) {
-    const raw = runVp(JOB_12_9, GRAD_N, DEAL_SEED + 10, holds, false);
-    const reb = runVp(JOB_12_9, GRAD_N, DEAL_SEED + 10, holds, true);
+    const raw = runVp(JOB_BENEVOLENT, GRAD_N, DEAL_SEED + 10, holds, false);
+    const reb = runVp(JOB_BENEVOLENT, GRAD_N, DEAL_SEED + 10, holds, true);
     const rawEv = ((raw.totalNet / (raw.hands * BET)) * 100).toFixed(2);
     const rebEv = (((reb.totalNet + reb.totalRefunded) / (reb.hands * BET)) * 100).toFixed(2);
     console.log(`  ${name.padEnd(12)} ${rawEv.padStart(9)}%     ${rebEv.padStart(9)}%`);
   }
 
-  // Structural anchors (wide bands — gradient shape + rebate lift magnitude).
-  // Bands are ≥3σ at GRAD_N: the perfect-play raw EV is royal-flush-noisy
-  // (SE ≈ 0.75pp at 300k) and sits between the design-phase +5.8% and the
-  // Wizard-consistent +6.2%; the rebate lift is paired (same seed → same
-  // deals → the lift is deterministic given the seed).
-  const perfect = runVp(JOB_12_9, GRAD_N, DEAL_SEED + 10, perfectHolds, true);
-  const random = runVp(JOB_12_9, GRAD_N, DEAL_SEED + 11, randomHolds, false);
+  const perfect = runVp(JOB_BENEVOLENT, GRAD_N, DEAL_SEED + 10, perfectHolds, true);
+  const random = runVp(JOB_BENEVOLENT, GRAD_N, DEAL_SEED + 11, randomHolds, false);
   const perfectRawEv = (perfect.totalNet / (perfect.hands * BET)) * 100;
   const perfectRebEv = ((perfect.totalNet + perfect.totalRefunded) / (perfect.hands * BET)) * 100;
   const randomEv = (random.totalNet / (random.hands * BET)) * 100;
-  check('perfect raw ≈ +5.8…+6.2%', perfectRawEv > 3.5 && perfectRawEv < 8.5, `${perfectRawEv.toFixed(2)}%`);
-  check('perfect +rebate ≈ +10%', perfectRebEv > 7 && perfectRebEv < 13.5, `${perfectRebEv.toFixed(2)}%`);
-  check('random punished hard', randomEv < -40, `${randomEv.toFixed(2)}%`);
-  check('rebate lift on perfect ≥ +3pp', perfectRebEv - perfectRawEv > 3, `+${(perfectRebEv - perfectRawEv).toFixed(2)}pp`);
+  check('perfect raw ≈ +26…+29%', perfectRawEv > 24 && perfectRawEv < 31, `${perfectRawEv.toFixed(2)}%`);
+  check('perfect +rebate > perfect raw', perfectRebEv > perfectRawEv, `${perfectRebEv.toFixed(2)}%`);
+  check('random punished hard', randomEv < -25, `${randomEv.toFixed(2)}%`);
 }
 
 // ---------------------------------------------------------------------------

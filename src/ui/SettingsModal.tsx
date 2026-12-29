@@ -1,0 +1,274 @@
+/**
+ * Settings modal — Audio volumes (SFX + Music), Theme selector (2 starter + 5
+ * unlockable reward themes), Screen Name editor, and gameplay options.
+ */
+import { useState } from 'react';
+import { Settings, START_BANKROLL, fmt } from './persist';
+import { getTheme, THEMES, ThemeId } from './themes';
+import { TOTAL_REWARDS } from './progression';
+import { sfx } from './sfx';
+
+export default function SettingsModal({
+  settings,
+  screenName,
+  bankroll,
+  unlockedThemes,
+  rewardsClaimed,
+  onUpdateSettings,
+  onUpdateName,
+  onResetRebate,
+  onTopUp,
+  onShowIntro,
+  onShowCertificate,
+  onClose,
+}: {
+  settings: Settings;
+  screenName: string;
+  bankroll: number;
+  unlockedThemes: ThemeId[];
+  rewardsClaimed: number;
+  onUpdateSettings: (patch: Partial<Settings>) => void;
+  onUpdateName: (name: string) => void;
+  onResetRebate: () => void;
+  onTopUp: () => void;
+  onShowIntro: () => void;
+  onShowCertificate: () => void;
+  onClose: () => void;
+}) {
+  const [nameDraft, setNameDraft] = useState(screenName);
+  const unlockedSet = new Set(unlockedThemes);
+
+  function saveName() {
+    const clean = nameDraft.trim().slice(0, 20);
+    if (clean && clean !== screenName) {
+      onUpdateName(clean);
+      sfx.click();
+    }
+  }
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-card settings-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header">
+          <div>
+            <div className="modal-kicker">BENEVOLENCE CONTROL PANEL</div>
+            <h2 className="modal-title">SETTINGS &amp; THEMES</h2>
+          </div>
+          <button className="btn btn-ghost btn-small" onClick={onClose} aria-label="Close settings">
+            ✕
+          </button>
+        </div>
+
+        {/* Audio Section */}
+        <section className="settings-section">
+          <div className="settings-section-title">AUDIO MIXER</div>
+          <div className="volume-row">
+            <button
+              type="button"
+              className="btn btn-ghost btn-small volume-mute"
+              title="Toggle SFX mute"
+              onClick={() => {
+                const next = settings.sfxVolume > 0 ? 0 : 0.75;
+                onUpdateSettings({ sfxVolume: next });
+                if (next > 0) setTimeout(() => sfx.chip(), 20);
+              }}
+            >
+              {settings.sfxVolume > 0 ? '🔊' : '🔇'}
+            </button>
+            <div className="volume-control">
+              <div className="volume-labels">
+                <span>Sound Effects</span>
+                <span>{Math.round(settings.sfxVolume * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(settings.sfxVolume * 100)}
+                onChange={(e) => {
+                  const v = Number(e.target.value) / 100;
+                  onUpdateSettings({ sfxVolume: v });
+                }}
+                onMouseUp={() => sfx.chip()}
+                onTouchEnd={() => sfx.chip()}
+              />
+            </div>
+          </div>
+
+          <div className="volume-row">
+            <button
+              type="button"
+              className="btn btn-ghost btn-small volume-mute"
+              title="Toggle Music mute"
+              onClick={() => {
+                const next = settings.musicVolume > 0 ? 0 : 0.45;
+                onUpdateSettings({ musicVolume: next });
+              }}
+            >
+              {settings.musicVolume > 0 ? '🎵' : '🔇'}
+            </button>
+            <div className="volume-control">
+              <div className="volume-labels">
+                <span>Casino Lounge Music</span>
+                <span>{Math.round(settings.musicVolume * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(settings.musicVolume * 100)}
+                onChange={(e) => {
+                  const v = Number(e.target.value) / 100;
+                  onUpdateSettings({ musicVolume: v });
+                }}
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Theme Selector */}
+        <section className="settings-section">
+          <div className="settings-section-title">
+            CASINO THEME ({unlockedThemes.length}/{THEMES.length} UNLOCKED)
+          </div>
+          <div className="theme-grid">
+            {THEMES.map((t) => {
+              const unlocked = unlockedSet.has(t.id);
+              const active = settings.theme === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  disabled={!unlocked}
+                  className={`theme-card${active ? ' theme-card-active' : ''}${
+                    !unlocked ? ' theme-card-locked' : ''
+                  }`}
+                  onClick={() => {
+                    if (!unlocked) return;
+                    onUpdateSettings({ theme: t.id });
+                    sfx.chip();
+                  }}
+                >
+                  <div className="theme-swatches">
+                    {t.swatches.map((col, idx) => (
+                      <span key={idx} className="theme-swatch" style={{ background: col }} />
+                    ))}
+                  </div>
+                  <div className="theme-info">
+                    <div className="theme-name">
+                      {t.name}
+                      {active && <span className="theme-active-pill">ACTIVE</span>}
+                      {!unlocked && <span className="theme-lock-pill">🔒 PRIZE</span>}
+                    </div>
+                    <div className="theme-tagline">
+                      {unlocked ? t.tagline : 'Reach goal credits to unlock as a Grand Prize!'}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <div className="settings-hint">
+            Active: <b>{getTheme(settings.theme).name}</b> — changes backgrounds, felt, card backs, and
+            cabinet trim everywhere.
+          </div>
+        </section>
+
+        {/* Identity */}
+        <section className="settings-section">
+          <div className="settings-section-title">PLAYER IDENTITY</div>
+          <div className="settings-name-row">
+            <input
+              type="text"
+              className="settings-name-input"
+              value={nameDraft}
+              maxLength={20}
+              placeholder="Screen name"
+              onChange={(e) => setNameDraft(e.target.value)}
+              onBlur={saveName}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') saveName();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn-small"
+              disabled={!nameDraft.trim() || nameDraft.trim() === screenName}
+              onClick={saveName}
+            >
+              SAVE NAME
+            </button>
+          </div>
+        </section>
+
+        {/* Gameplay & Extras */}
+        <section className="settings-section">
+          <div className="settings-section-title">GAMEPLAY &amp; EXTRAS</div>
+          <div className="settings-toggles">
+            <label>
+              <input
+                type="checkbox"
+                checked={settings.turbo}
+                onChange={(e) => onUpdateSettings({ turbo: e.target.checked })}
+              />
+              <span>Turbo pacing (snappier reveals)</span>
+            </label>
+            <label title="Shows optimal basic strategy / Wizard simple holds">
+              <input
+                type="checkbox"
+                checked={settings.advisor}
+                onChange={(e) => onUpdateSettings({ advisor: e.target.checked })}
+              />
+              <span>Strategy advisor ★</span>
+            </label>
+            <label title="Displays Hi-Lo running & true count at Blackjack">
+              <input
+                type="checkbox"
+                checked={settings.countMirror}
+                onChange={(e) => onUpdateSettings({ countMirror: e.target.checked })}
+              />
+              <span>Hi-Lo count mirror</span>
+            </label>
+          </div>
+
+          <div className="settings-actions">
+            <button type="button" className="btn btn-ghost btn-small" onClick={onResetRebate}>
+              Reset Rebate Meter
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-small"
+              disabled={bankroll >= START_BANKROLL}
+              title={
+                bankroll >= START_BANKROLL
+                  ? `Already at or above ${fmt(START_BANKROLL)} CR`
+                  : `Restore balance to ${fmt(START_BANKROLL)} CR`
+              }
+              onClick={onTopUp}
+            >
+              Dignity Top-Up to {fmt(START_BANKROLL)} CR
+            </button>
+            <button type="button" className="btn btn-ghost btn-small" onClick={onShowIntro}>
+              Replay BCC Intro
+            </button>
+            {rewardsClaimed >= TOTAL_REWARDS && (
+              <button
+                type="button"
+                className="btn btn-primary btn-small"
+                onClick={onShowCertificate}
+              >
+                👑 View Family Certificate
+              </button>
+            )}
+          </div>
+        </section>
+
+        <div className="modal-footer">
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            DONE
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -3,9 +3,10 @@
  *
  * The server is authoritative and the client is untrusted, so everything the
  * client receives is built *here*, from the authoritative state, with every
- * concealed card stripped out:
- *  - Blackjack: the dealer's hole card and the opponent's cards/totals stay
- *    hidden until the hand settles; your own cards are always visible.
+ * concealed card and mid-hand decision stripped out:
+ *  - Blackjack: the dealer's hole card and the opponent's cards, totals,
+ *    hits/splits/doubles, and extra stake stay hidden until the hand settles;
+ *    your own cards are always visible.
  *  - JoB: the opponent's cards and hold choices stay hidden until settle;
  *    your own cards and holds are always visible.
  * Nothing else may read TBJState/TJOBState directly — the MatchView types in
@@ -29,9 +30,21 @@ import { MatchState, TBJState, TJOBState } from './types';
 const NO_HOLD = [false, false, false, false, false];
 
 export function viewFor(s: MatchState, role: 0 | 1): MatchView {
+  const bjUnsettled =
+    s.hand?.game === 'bj' && (s.hand.state as TBJState).phase !== 'settled'
+      ? (s.hand.state as TBJState)
+      : null;
+
   const players = [0, 1].map((i) => {
     const p = s.players[i];
-    return { name: p.name, credits: p.credits, connected: p.connected, isYou: i === role };
+    let credits = p.credits;
+    // Mask opponent's mid-hand double/split deductions until settlement so
+    // neither player can read the other's play on the duplicated hand.
+    if (bjUnsettled && i !== role) {
+      const committed = bjUnsettled.hands[i].reduce((sum, h) => sum + h.bet, 0);
+      credits += Math.max(0, committed - bjUnsettled.bets[i]);
+    }
+    return { name: p.name, credits, connected: p.connected, isYou: i === role };
   }) as [PlayerView, PlayerView];
 
   let bj: ViewBJ | null = null;
@@ -48,6 +61,7 @@ export function viewFor(s: MatchState, role: 0 | 1): MatchView {
 
   return {
     roomId: s.roomId,
+    matchId: s.matchId ?? 0,
     phase: s.phase,
     you: role,
     config: { rounds: s.config.rounds, games: s.config.games },
@@ -60,6 +74,7 @@ export function viewFor(s: MatchState, role: 0 | 1): MatchView {
     job,
     winner: s.winner,
     winReason: s.winReason,
+    rewards: s.rewards ? [s.rewards[0], s.rewards[1]] : null,
     youReady: s.players[role].ready,
     oppReady: s.players[1 - role].ready,
   };
@@ -77,16 +92,30 @@ function bjView(st: TBJState, role: 0 | 1, credits: number): ViewBJ {
 
   const hands = [0, 1].map((p) => {
     const mine = p === role;
+    if (!mine && !settled) {
+      // Conceal opponent's hits, doubles, and splits until both players settle.
+      return [
+        {
+          cards: [],
+          hidden: true,
+          cardCount: 2,
+          bet: st.bets[p],
+          total: null,
+          soft: false,
+          result: null,
+          net: null,
+        },
+      ];
+    }
     return st.hands[p].map((h) => {
-      const reveal = mine || settled;
       const hv = handValue(h);
       const view: ViewBJHand = {
-        cards: reveal ? [...h.cards] : [],
-        hidden: !reveal,
+        cards: [...h.cards],
+        hidden: false,
         cardCount: h.cards.length,
         bet: h.bet,
-        total: reveal ? hv.total : null,
-        soft: reveal ? hv.soft : false,
+        total: hv.total,
+        soft: hv.soft,
         result: settled ? h.result : null,
         net: settled ? h.net : null,
       };
@@ -97,9 +126,9 @@ function bjView(st: TBJState, role: 0 | 1, credits: number): ViewBJ {
   // Legal actions for the viewer, gated on credits exactly like the server's
   // action validation (so the UI never offers an action the server would refuse).
   let legalActions: BlackjackAction[] = [];
-  if (st.phase === 'player' && st.turn === role) {
-    const hand = st.hands[role][st.activeHand];
-    legalActions = legalActionsBJ(st).filter((a) => {
+  if (st.phase === 'player' && !st.playerDone[role]) {
+    const hand = st.hands[role][st.activeHand[role]];
+    legalActions = legalActionsBJ(st, role).filter((a) => {
       if (a !== 'double' && a !== 'split') return true;
       return !!hand && credits >= hand.bet;
     });
@@ -112,7 +141,8 @@ function bjView(st: TBJState, role: 0 | 1, credits: number): ViewBJ {
     dealerTotal,
     dealerBJ: settled && st.dealerBJ,
     hands,
-    turn: st.turn,
+    done: [st.playerDone[0], st.playerDone[1]],
+    activeHand: st.activeHand[role],
     legalActions,
     settled,
   };

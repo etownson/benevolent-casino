@@ -58,7 +58,7 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
             rows={[
               ['Space / Enter', 'Deal · draw'],
               ['1 – 5', 'Set coins (betting) · toggle hold (draw)'],
-              ['M', 'Max coins'],
+              ['M', 'Max coins (5 coins for 800× royal!)'],
             ]}
           />
           <Group

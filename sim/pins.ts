@@ -6,19 +6,19 @@
  * credit arithmetic), so the printed numbers reproduce exactly on any machine.
  */
 import { mulberry32 } from '../src/core/rng';
-import { JOB_12_9, JOB_9_6 } from '../src/core/videopoker/types';
+import { JOB_BENEVOLENT, JOB_9_6, PayTable } from '../src/core/videopoker/types';
 import { makeState as makeVpState, playHandAuto } from '../src/core/videopoker/engine';
 import { recommendHolds } from '../src/core/videopoker/strategy';
 import { makeState as makeBjState, startRound, playRoundAuto, legalActions } from '../src/core/blackjack/engine';
 import { basicStrategy } from '../src/core/blackjack/strategy';
-import { DEFAULT_BJ_CONFIG } from '../src/core/blackjack/types';
+import { BlackjackConfig, DEFAULT_BJ_CONFIG, STANDARD_BJ_CONFIG } from '../src/core/blackjack/types';
 import { makeRebateState, recordPlay } from '../src/core/rebate';
 
 const BET = 5;
 
 // --- JoB pins ---------------------------------------------------------------
 
-function vpPin(table: typeof JOB_12_9, n: number, seed: number) {
+function vpPin(table: PayTable, n: number, seed: number) {
   const rng = mulberry32(seed);
   const state = makeVpState(table);
   let totalNet = 0;
@@ -31,13 +31,12 @@ function vpPin(table: typeof JOB_12_9, n: number, seed: number) {
 
 console.log('== JoB pins (perfect play = Wizard simple strategy) ==');
 vpPin(JOB_9_6, 200_000, 20261227);
-vpPin(JOB_12_9, 200_000, 20261227);
+vpPin(JOB_BENEVOLENT, 200_000, 20261227);
 
 // --- Blackjack pins ----------------------------------------------------------
 
-function bjPin(n: number, seed: number, pays: number, errorRate = 0, withRebate = false) {
+function bjPin(n: number, seed: number, config: BlackjackConfig, errorRate = 0, withRebate = false) {
   const rng = mulberry32(seed);
-  const config = { ...DEFAULT_BJ_CONFIG, blackjackPays: pays };
   const state = makeBjState(config, rng);
   const rebate = makeRebateState();
   let totalNet = 0;
@@ -57,10 +56,10 @@ function bjPin(n: number, seed: number, pays: number, errorRate = 0, withRebate 
   }
   const ev = (totalNet / (n * BET)) * 100;
   const reb = ((totalNet + totalRefunded) / (n * BET)) * 100;
-  console.log(`BJ pays=${pays} N=${n} seed=${seed} err=${errorRate} rebate=${withRebate}: totalNet=${totalNet}  evPct=${ev.toFixed(4)}%  rebateEvPct=${reb.toFixed(4)}%  refunded=${totalRefunded}`);
+  console.log(`BJ pays=${config.blackjackPays}/${config.twentyOnePays}/push21=${config.playerWinsPushOn21} N=${n} seed=${seed} err=${errorRate} rebate=${withRebate}: totalNet=${totalNet}  evPct=${ev.toFixed(4)}%  rebateEvPct=${reb.toFixed(4)}%  refunded=${totalRefunded}`);
 }
 
 console.log('\n== Blackjack pins (basic strategy) ==');
-bjPin(100_000, 20261228, 2);
-bjPin(100_000, 20261228, 1.5);
-bjPin(100_000, 20261229, 2, 0.1, true);
+bjPin(100_000, 20261228, DEFAULT_BJ_CONFIG);
+bjPin(100_000, 20261228, STANDARD_BJ_CONFIG);
+bjPin(100_000, 20261229, DEFAULT_BJ_CONFIG, 0.1, true);

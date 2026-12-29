@@ -1,14 +1,13 @@
 /**
- * Tournament Jacks or Better — the two-player, shared-deck variant.
+ * Tournament Jacks or Better — the two-player, duplicate-deck variant.
  *
  * Differences from the solo machine (src/core/videopoker/engine.ts), which
  * stays locked and untouched:
- *  - ONE 52-card deck per hand, shared by both players (drawn pop()-style).
- *  - Cards are dealt alternately (firstActor first) and replacement cards are
- *    drawn alternately by card index (firstActor first) — neither player gets
- *    a structural draw-order advantage.
- *  - Both players choose holds simultaneously, then confirm; the server draws
- *    and settles only once both are confirmed.
+ *  - ONE randomized 52-card deck is generated per hand and duplicated so each
+ *    player is dealt from an identical copy of that deck (drawn pop()-style).
+ *  - Both players receive the exact same 5 initial cards, choose holds
+ *    simultaneously, then confirm; on settlement each player draws replacement
+ *    cards from their own duplicate deck.
  *  - Payouts use the locked 12/9 table via the shared pure helpers
  *    (classify + payoutFor), so the math is identical to the solo machine.
  *
@@ -17,22 +16,22 @@
 import { Card, freshDeck } from '../../src/core/cards';
 import { shuffle } from '../../src/core/rng';
 import { classify } from '../../src/core/videopoker/classify';
-import { JOB_12_9, payoutFor } from '../../src/core/videopoker/types';
+import { JOB_BENEVOLENT, payoutFor } from '../../src/core/videopoker/types';
 import { TJOBResult, TJOBState } from './types';
 
-/** Draw the next card; refill with a fresh shuffle only if the deck somehow
- *  runs out (10 initial + up to 10 draws can never exhaust 52, but stay safe). */
-function drawCard(st: TJOBState): Card {
-  if (st.deck.length === 0) st.deck = shuffle(freshDeck(), Math.random);
-  return st.deck.pop()!;
+/** Draw the next card for player `p` from their duplicate deck; refill only if
+ *  the deck somehow runs out (5 initial + up to 5 draws can never exhaust 52). */
+function drawCard(st: TJOBState, p: 0 | 1): Card {
+  if (st.decks[p].length === 0) st.decks[p] = shuffle(freshDeck(), Math.random);
+  return st.decks[p].pop()!;
 }
 
 const NO_HOLD = [false, false, false, false, false];
 
-/** Deal five cards to each player, alternately, from one shared shuffled deck. */
-export function dealJOB(deck: Card[], coins: [number, number], firstActor: 0 | 1): TJOBState {
+/** Deal five cards to each player from identical copies of one shuffled deck. */
+export function dealJOB(deck: Card[], coins: [number, number]): TJOBState {
   const st: TJOBState = {
-    deck,
+    decks: [[...deck], [...deck]],
     coins,
     initial: [[], []],
     hand: [[], []],
@@ -41,9 +40,8 @@ export function dealJOB(deck: Card[], coins: [number, number], firstActor: 0 | 1
     phase: 'holds',
     results: null,
   };
-  const order: (0 | 1)[] = firstActor === 0 ? [0, 1] : [1, 0];
-  for (let i = 0; i < 5; i++) {
-    for (const p of order) st.initial[p].push(drawCard(st));
+  for (const p of [0, 1] as const) {
+    for (let i = 0; i < 5; i++) st.initial[p].push(drawCard(st, p));
   }
   st.hand = [[...st.initial[0]], [...st.initial[1]]];
   return st;
@@ -56,17 +54,16 @@ export function setHolds(st: TJOBState, p: 0 | 1, holds: boolean[]): void {
 }
 
 /**
- * Draw replacements for every non-held card — alternately by card index,
- * firstActor first — then classify and pay both hands. Fills `results` and
- * flips the phase to 'settled'.
+ * Draw replacements for every non-held card from each player's own duplicate
+ * deck, then classify and pay both hands. Fills `results` and flips the phase
+ * to 'settled'.
  */
-export function settleJOB(st: TJOBState, firstActor: 0 | 1): void {
+export function settleJOB(st: TJOBState): void {
   if (st.phase === 'settled') return;
-  const order: (0 | 1)[] = firstActor === 0 ? [0, 1] : [1, 0];
-  for (let i = 0; i < 5; i++) {
-    for (const p of order) {
+  for (const p of [0, 1] as const) {
+    for (let i = 0; i < 5; i++) {
       if (!st.held[p][i]) {
-        const c = drawCard(st);
+        const c = drawCard(st, p);
         st.hand[p][i] = c;
         st.drawn[p].push(c);
       }
@@ -74,7 +71,7 @@ export function settleJOB(st: TJOBState, firstActor: 0 | 1): void {
   }
   const results = [0, 1].map((p) => {
     const cls = classify(st.hand[p]);
-    const payout = payoutFor(JOB_12_9, cls.hand, st.coins[p]);
+    const payout = payoutFor(JOB_BENEVOLENT, cls.hand, st.coins[p]);
     return { hand: cls.hand, payout, net: payout - st.coins[p] };
   }) as [TJOBResult, TJOBResult];
   st.results = results;

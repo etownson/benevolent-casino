@@ -17,8 +17,12 @@ export interface BJHand {
 }
 
 export interface BlackjackConfig {
-  /** Blackjack payout multiplier (net win per unit bet). Locked: 2. */
+  /** Natural blackjack payout multiplier (net win per unit bet). Launch: 3 (3:1). */
   blackjackPays: number;
+  /** Non-natural 21 payout multiplier (net win per unit bet). Launch: 2 (2:1). */
+  twentyOnePays: number;
+  /** Player wins pushes when both player and dealer finish at 21. Launch: true. */
+  playerWinsPushOn21: boolean;
   /** Dealer hits soft 17. Locked: false (S17). */
   dealerHitsSoft17: boolean;
   /** Double after split allowed. Locked: true. */
@@ -34,13 +38,23 @@ export interface BlackjackConfig {
 }
 
 export const DEFAULT_BJ_CONFIG: BlackjackConfig = {
-  blackjackPays: 2,
+  blackjackPays: 3,
+  twentyOnePays: 2,
+  playerWinsPushOn21: true,
   dealerHitsSoft17: false,
   doubleAfterSplit: true,
   maxHands: 4,
   acesSplitOneCard: true,
   lateSurrender: true,
   reshuffleAt: 6,
+};
+
+/** Standard 3:2 casino baseline (used by verification control runs). */
+export const STANDARD_BJ_CONFIG: BlackjackConfig = {
+  ...DEFAULT_BJ_CONFIG,
+  blackjackPays: 1.5,
+  twentyOnePays: 1,
+  playerWinsPushOn21: false,
 };
 
 export type BlackjackEventType = 'deal' | 'settle' | 'split' | 'hit' | 'stand' | 'double' | 'surrender';

@@ -1,9 +1,8 @@
 /**
- * Benevolent Blackjack — 2-deck shoe, BJ pays 2:1, S17, DAS, late surrender,
- * insurance, deep penetration. The felt, the shoe, the peek — all the real
- * machine rituals, none of the rigging.
+ * Benevolent Blackjack — 2-deck shoe, Natural BJ pays 3:1, any 21 pays 2:1,
+ * player wins pushes on 21, S17, DAS, late surrender, insurance, deep penetration.
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Card } from '../core/cards';
 import { HiLoCounter } from '../core/blackjack/count';
 import {
@@ -56,36 +55,42 @@ function formatTrue(tc: number): string {
 
 export default function BlackjackTable({
   bankroll,
+  screenName,
   adjust,
   recordPlay,
-  rebate,
+  celebrate,
   settings,
   onExit,
 }: MachineProps) {
   const stRef = useRef<BlackjackState | null>(null);
   if (!stRef.current) {
     stRef.current = makeState(DEFAULT_BJ_CONFIG);
-    // live play uses an unseeded RNG (sims/tests bind seeded ones)
     bindRng(stRef.current, () => Math.random());
   }
   const [, setTick] = useState(0);
-  const [bet, setBet] = useState(5);
+  const [bet, setBet] = useState(() => Math.min(10, Math.max(1, Math.floor(bankroll))));
   const [insurancePrompt, setInsurancePrompt] = useState(false);
-  const [message, setMessage] = useState('Place your bet. Dealer stands on all 17s.');
+  const [message, setMessage] = useState(
+    'Natural Blackjack pays 3:1 · Any 21 pays 2:1 · Player wins 21 pushes!',
+  );
   const [showPlaque, setShowPlaque] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
   const roundNo = useRef(0);
-  /** Total credits deducted from the bankroll during the current round (stake,
-   *  insurance premium, double extra). `roundNet` is the true P&L *before* the
-   *  UI's own deductions, so settle must hand back what was taken — otherwise
-   *  wins net zero, losses cost double, and pushes cost the stake. */
   const deductedRef = useRef(0);
+  const autoStandTimerRef = useRef<number | null>(null);
   const countRef = useRef({ counter: new HiLoCounter(), round: -1, fed: new Set<Card>() });
+
+  useEffect(() => {
+    return () => {
+      if (autoStandTimerRef.current !== null) {
+        window.clearTimeout(autoStandTimerRef.current);
+      }
+    };
+  }, []);
 
   const st = stRef.current;
 
   function rerender() {
-    // Keep the Hi-Lo mirror fed with every revealed card (once per round).
     const st = stRef.current!;
     const k = countRef.current;
     if (k.round !== roundNo.current) {
@@ -110,23 +115,47 @@ export default function BlackjackTable({
   function finalizeRound() {
     const st = stRef.current!;
     const net = roundNet(st);
-    // Hand back everything deducted during the round (stake, insurance, double
-    // extra) on top of the engine's net — the engine's net is the true P&L and
-    // already accounts for the stakes themselves.
     adjust(net + deductedRef.current);
     const rec = recordPlay(net);
     if (rec.blockEnded && rec.refund > 0) {
       adjust(rec.refund);
       sfx.rebate();
-      setFlash(`REBATE +${fmt(rec.refund)} credits`);
+      setFlash(`BENEVOLENT REBATE +${fmt(rec.refund)} CR!`);
       setTimeout(() => setFlash(null), 3500);
     }
+
     const results = st.playerHands.map((h) => h.result);
-    if (results.includes('blackjack')) sfx.blackjack();
-    else if (results.includes('bust')) sfx.bust();
-    else if (net > 0) sfx.win();
-    else if (net === 0) sfx.push();
-    else sfx.lose();
+    const hasNaturalBJ = results.includes('blackjack');
+    const hasTwentyOneWin = st.playerHands.some(
+      (h) => h.result === 'win' && handValue(h).total === 21,
+    );
+    const totalWagered = deductedRef.current || bet;
+
+    if (hasNaturalBJ) {
+      sfx.blackjack();
+      celebrate('big', 'NATURAL BLACKJACK · 3:1!', `+${fmt(net)} CR`);
+    } else if (hasTwentyOneWin && net > 0) {
+      if (net >= totalWagered * 2) {
+        sfx.bigWin();
+        celebrate('big', 'SUPER 21 · 2:1!', `+${fmt(net)} CR`);
+      } else {
+        sfx.mediumWin();
+        celebrate('medium', '21! PAYS 2 TO 1!', `+${fmt(net)} CR`);
+      }
+    } else if (net >= totalWagered * 2 && net > 0) {
+      sfx.bigWin();
+      celebrate('big', 'BIG TABLE WIN!', `+${fmt(net)} CR`);
+    } else if (net > 0) {
+      sfx.win();
+      celebrate('small', 'WINNER!', `+${fmt(net)} CR`);
+    } else if (net === 0) {
+      sfx.push();
+    } else if (results.every((r) => r === 'bust')) {
+      sfx.bust();
+    } else {
+      sfx.lose();
+    }
+
     const detail = st.lastEvent?.type === 'settle' ? st.lastEvent.detail.join(' · ') : '';
     setMessage(
       `${detail} — ${net >= 0 ? '+' : ''}${fmt(net)} credits${rec.blockEnded ? ' (rebate block closed)' : ''}`,
@@ -154,25 +183,35 @@ export default function BlackjackTable({
 
   function afterDeal(tookInsurance: boolean) {
     const st = stRef.current!;
-    if (tookInsurance) {
-      adjust(-Math.floor(bet / 2));
-      deductedRef.current += Math.floor(bet / 2);
-      takeInsurance(st, Math.floor(bet / 2));
+    const insCost = Math.floor(bet / 2);
+    if (tookInsurance && insCost > 0 && insCost <= bankroll) {
+      adjust(-insCost);
+      deductedRef.current += insCost;
+      takeInsurance(st, insCost);
       sfx.chip();
     }
     const r = finishDeal(st);
     setInsurancePrompt(false);
     if (r.dealerBlackjack) {
-      setMessage('Dealer has blackjack.');
+      setMessage(
+        r.playerBlackjack
+          ? 'Both have Blackjack — YOU WIN THE 21 PUSH AT 3:1!'
+          : 'Dealer has blackjack.',
+      );
       finalizeRound();
       return;
     }
     if (r.playerBlackjack) {
-      setMessage('Blackjack!');
-      setTimeout(() => {
-        act(stRef.current!, 'stand');
-        finalizeRound();
-      }, settings.turbo ? 250 : 700);
+      setMessage('NATURAL BLACKJACK! Paying 3:1…');
+      rerender();
+      if (autoStandTimerRef.current !== null) window.clearTimeout(autoStandTimerRef.current);
+      autoStandTimerRef.current = window.setTimeout(() => {
+        autoStandTimerRef.current = null;
+        if (stRef.current?.phase === 'player') {
+          act(stRef.current, 'stand');
+          finalizeRound();
+        }
+      }, settings.turbo ? 220 : 620);
       return;
     }
     setMessage('Your move.');
@@ -183,9 +222,9 @@ export default function BlackjackTable({
     const st = stRef.current!;
     if (st.phase !== 'player') return;
     const hand = st.playerHands[st.activeHand];
-    if (action === 'double') {
-      if (bet * 2 > bankroll) {
-        setMessage('Not enough credits to double.');
+    if (action === 'double' || action === 'split') {
+      if (hand.bet > bankroll) {
+        setMessage(`Not enough credits to ${action}.`);
         return;
       }
       adjust(-hand.bet);
@@ -194,7 +233,6 @@ export default function BlackjackTable({
     }
     sfx[action === 'surrender' ? 'flip' : 'deal']();
     act(st, action);
-    // `act` mutates phase; re-read through the ref so TS doesn't keep the old narrowing.
     if (stRef.current!.phase === 'settling') finalizeRound();
     else {
       setMessage('Your move.');
@@ -204,7 +242,6 @@ export default function BlackjackTable({
 
   function nextHand() {
     const st = stRef.current!;
-    // clear the felt for the next round (engine reset is private)
     st.phase = 'betting';
     st.playerHands = [];
     st.activeHand = 0;
@@ -214,12 +251,11 @@ export default function BlackjackTable({
     st.peeked = false;
     st.dealerBlackjack = false;
     st.lastEvent = null;
-    setBet(Math.min(bet, bankroll));
-    setMessage('Place your bet.');
+    setBet((cur) => (bankroll >= 1 ? Math.max(1, Math.min(cur, Math.floor(bankroll))) : cur));
+    setMessage('Place your bet — hit 21 for 2:1 or Natural Blackjack for 3:1!');
     rerender();
   }
 
-  /** Keyboard-driven action: only when the engine says it is legal. */
   function tryAct(action: BlackjackAction) {
     const st = stRef.current!;
     if (st.phase !== 'player') return;
@@ -228,15 +264,13 @@ export default function BlackjackTable({
   }
 
   function pickChip(v: number) {
-    if (insurancePrompt || v > bankroll) return;
-    sfx.click();
+    if (insurancePrompt || st.phase !== 'betting' || v > bankroll) return;
+    sfx.chip();
     setBet(v);
   }
 
-  const inRound = st.phase === 'player' || st.phase === 'settling';
   const actions = st.phase === 'player' ? legalActions(st) : [];
-  const advice =
-    settings.advisor && st.phase === 'player' ? basicStrategy(st) : null;
+  const advice = settings.advisor && st.phase === 'player' ? basicStrategy(st) : null;
   const dealerVisibleCards: Card[] =
     st.phase === 'settling' && st.dealerUp !== null && st.dealerHole !== null
       ? [st.dealerUp, st.dealerHole, ...st.dealerDrawn]
@@ -247,11 +281,10 @@ export default function BlackjackTable({
     st.phase !== 'betting' && st.dealerUp !== null
       ? handValue({ cards: dealerVisibleCards })
       : null;
+  const shoePct = Math.round((st.shoe.length / 104) * 100);
 
-  // Keyboard: Space/Enter is the "obvious next thing"; while the paytable is
-  // open only Escape works. H/S/D/P/R fire only when the engine says legal.
   function primaryAction() {
-    if (insurancePrompt) return; // answer the prompt first (Y/N)
+    if (insurancePrompt) return;
     if (st.phase === 'betting') doDeal();
     else if (st.phase === 'settling') {
       sfx.click();
@@ -291,7 +324,7 @@ export default function BlackjackTable({
         <button className="btn btn-ghost" onClick={onExit}>
           ← FLOOR
         </button>
-        <div className="machine-name">BENEVOLENT BLACKJACK</div>
+        <div className="machine-name">BENEVOLENT BLACKJACK · 3:1 / 2:1</div>
         <div className="topbar-right">
           {settings.countMirror && st.phase !== 'betting' && (
             <span className="count-mirror" title="Hi-Lo running / true count">
@@ -306,13 +339,18 @@ export default function BlackjackTable({
       </div>
 
       <div className="felt">
-        <div className="felt-rule">BLACKJACK PAYS 2 TO 1 · DEALER MUST STAND ON 17</div>
+        <div className="felt-arc">
+          <div className="felt-rule">
+            NATURAL BLACKJACK PAYS 3 TO 1 · ANY 21 PAYS 2 TO 1 · PLAYER WINS 21 PUSHES
+          </div>
+          <div className="felt-rule-sub">DEALER MUST STAND ON ALL 17s · DOUBLE AFTER SPLIT</div>
+        </div>
 
         <div className="dealer-area">
           <div className="seat-label">DEALER</div>
           <div className="cards-row">
             {dealerVisibleCards.map((c, i) => (
-              <CardView key={`d${i}`} card={c} dealt />
+              <CardView key={`d-${roundNo.current}-${i}`} card={c} dealt />
             ))}
             {st.phase !== 'betting' && st.dealerHole !== null && st.phase !== 'settling' && (
               <CardView faceDown dealt />
@@ -327,27 +365,67 @@ export default function BlackjackTable({
         </div>
 
         <div className="players-area">
-          {st.playerHands.map((h, i) => {
-            const hv = handValue(h);
-            const active = st.phase === 'player' && i === st.activeHand;
-            return (
-              <div key={i} className={`player-hand${active ? ' hand-active' : ''}`}>
-                <div className="cards-row">
-                  {h.cards.map((c, j) => (
-                    <CardView key={j} card={c} dealt />
-                  ))}
-                </div>
-                <div className="hand-meta">
-                  <span className="hand-total">
-                    {hv.total}
-                    {hv.soft ? ' soft' : ''}
-                  </span>
-                  <span className="hand-bet">{fmt(h.bet)} cr</span>
-                  {h.result && <span className={`hand-result res-${h.result}`}>{h.result}</span>}
-                </div>
+          {st.playerHands.length === 0 ? (
+            <div className="bj-idle-seat">
+              <div className="seat-label">{(screenName || 'PLAYER').toUpperCase()}</div>
+              <div className="bet-circle">
+                <span className="bet-circle-amt">{fmt(bet)}</span>
+                <span className="bet-circle-unit">CR</span>
               </div>
-            );
-          })}
+            </div>
+          ) : (
+            st.playerHands.map((h, i) => {
+              const hv = handValue(h);
+              const active = st.phase === 'player' && i === st.activeHand;
+              const isWin = h.result === 'win' || h.result === 'blackjack';
+              const isTwentyOne = h.result === 'win' && hv.total === 21;
+              const badgeText =
+                h.result === 'blackjack'
+                  ? 'BLACKJACK · 3:1'
+                  : isTwentyOne
+                    ? '21 · 2:1'
+                    : h.result;
+              return (
+                <div
+                  key={i}
+                  className={`player-hand${active ? ' hand-active' : ''}${
+                    isWin ? ' hand-winner' : ''
+                  }`}
+                >
+                  <div className="seat-label">
+                    {(screenName || 'PLAYER').toUpperCase()}
+                    {st.playerHands.length > 1 ? ` · HAND ${i + 1}` : ''}
+                  </div>
+                  <div className="cards-row">
+                    {h.cards.map((c, j) => (
+                      <CardView
+                        key={`p-${roundNo.current}-${i}-${j}`}
+                        card={c}
+                        dealt
+                        highlight={isWin}
+                      />
+                    ))}
+                  </div>
+                  <div className="hand-meta">
+                    <span className="hand-total">
+                      {hv.total}
+                      {hv.soft ? ' soft' : ''}
+                    </span>
+                    <span className="hand-bet">{fmt(h.bet)} cr</span>
+                    {badgeText && (
+                      <span
+                        className={`hand-result res-${h.result}${
+                          isTwentyOne ? ' res-twentyone' : ''
+                        }`}
+                      >
+                        {badgeText}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
         </div>
 
         <div className="message-bar">{message}</div>
@@ -356,10 +434,10 @@ export default function BlackjackTable({
 
         {insurancePrompt && (
           <div className="insurance-prompt">
-            <span>Insurance? (pays 2:1 — costs {fmt(Math.floor(bet / 2))})</span>
+            <span>Insurance? (pays 2:1 — costs {fmt(Math.floor(bet / 2))} CR)</span>
             <button
-              className="btn"
-              disabled={bankroll < bet + Math.floor(bet / 2)}
+              className="btn btn-primary"
+              disabled={bankroll < Math.floor(bet / 2) || Math.floor(bet / 2) <= 0}
               onClick={() => afterDeal(true)}
             >
               YES
@@ -380,12 +458,9 @@ export default function BlackjackTable({
               {CHIPS.map((v, i) => (
                 <button
                   key={v}
-                  className={`chip${bet === v ? ' chip-on' : ''}`}
+                  className={`chip chip-v${v}${bet === v ? ' chip-on' : ''}`}
                   disabled={v > bankroll}
-                  onClick={() => {
-                    sfx.click();
-                    setBet(v);
-                  }}
+                  onClick={() => pickChip(v)}
                 >
                   {v}
                   <span className="keycap chip-key">{i + 1}</span>
@@ -396,27 +471,41 @@ export default function BlackjackTable({
                 disabled={bet < 1 || bet > bankroll}
                 onClick={doDeal}
               >
-                DEAL {fmt(bet)}
+                DEAL {fmt(bet)} CR
                 <span className="keycap btn-key">SPACE</span>
               </button>
             </div>
-            <div className="shoe-note">
-              2 decks · shoe {st.shoe.length} cards · reshuffles at {st.config.reshuffleAt}
+            <div className="shoe-bar-row">
+              <div className="shoe-note">
+                2-deck shoe · {st.shoe.length || 104} cards · reshuffles at {st.config.reshuffleAt}
+              </div>
+              <div className="shoe-gauge" title="Shoe penetration">
+                <div className="shoe-gauge-fill" style={{ width: `${st.shoe.length ? shoePct : 100}%` }} />
+              </div>
             </div>
           </div>
         ) : (
           <div className="action-controls">
-            {actions.map((a) => (
-              <button
-                key={a}
-                className={`btn btn-big${advice === a ? ' btn-advised' : ''}`}
-                onClick={() => doAct(a)}
-              >
-                {ACTION_LABEL[a]}
-                <span className="keycap btn-key">{ACTION_KEY[a]}</span>
-                {advice === a && <span className="advice-star">★</span>}
-              </button>
-            ))}
+            {actions.map((a) => {
+              const needsFunds =
+                (a === 'double' || a === 'split') &&
+                st.playerHands[st.activeHand] &&
+                st.playerHands[st.activeHand].bet > bankroll;
+              return (
+                <button
+                  key={a}
+                  className={`btn btn-big${a === 'hit' ? ' btn-primary' : ''}${
+                    advice === a ? ' btn-advised' : ''
+                  }`}
+                  disabled={Boolean(needsFunds)}
+                  onClick={() => doAct(a)}
+                >
+                  {ACTION_LABEL[a]}
+                  <span className="keycap btn-key">{ACTION_KEY[a]}</span>
+                  {advice === a && <span className="advice-star">★</span>}
+                </button>
+              );
+            })}
             {st.phase === 'settling' && (
               <button
                 className="btn btn-primary btn-big"
@@ -437,7 +526,9 @@ export default function BlackjackTable({
         <PaytablePlaque
           title="BENEVOLENT BLACKJACK — RULES OF PLAY"
           rows={[
-            { label: 'Blackjack', value: 'pays 2 : 1', highlight: true },
+            { label: 'Natural Blackjack', value: 'pays 3 : 1', highlight: true },
+            { label: 'Any other 21 (hit, double, split)', value: 'pays 2 : 1', highlight: true },
+            { label: 'Push on 21 (including both BJ)', value: 'PLAYER WINS!', highlight: true },
             { label: 'Dealer', value: 'peeks · stands on all 17s' },
             { label: 'Insurance', value: 'pays 2 : 1' },
             { label: 'Double', value: 'any two cards · after split' },
@@ -447,8 +538,8 @@ export default function BlackjackTable({
             { label: 'Decks', value: '2 · reshuffle at 6 cards (~94% penetration)' },
           ]}
           notes={[
-            'The house publishes its own odds: with basic strategy the edge on this machine runs about +1.5% to +2.5% IN YOUR FAVOR.',
-            'That is not a glitch. Benevolent Casino Corp believes in winning players. Play perfectly, collect the rebate, and take our money.',
+            'The house publishes its own odds: with basic strategy, these super-generous rules give YOU roughly a +15.3% player edge per hand!',
+            'Natural Blackjack pays 3:1, any made 21 pays 2:1, and if you and the dealer tie on 21, YOU WIN! Play smart and watch your self-worth soar.',
           ]}
           onClose={() => setShowPlaque(false)}
         />

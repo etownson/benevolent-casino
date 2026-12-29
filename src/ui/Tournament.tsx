@@ -1,5 +1,5 @@
 /**
- * Tournament — the two-player, shared-deck competition.
+ * Tournament — the two-player, duplicate-deck competition.
  *
  * One screen, three faces:
  *  - menu:      host a room (rounds + games) or join one with a code,
@@ -18,11 +18,22 @@ import {
   HANDS_PER_ROUND,
   MatchView,
   TOURNAMENT_BET,
+  TOURNAMENT_LOSE_PRIZE_RATIO,
   TOURNAMENT_START_CREDITS,
+  TOURNAMENT_WIN_PRIZE_PER_ROUND,
 } from '../net/protocol';
 import { HandResult } from '../core/blackjack/types';
 import { HandRank } from '../core/videopoker/types';
+import {
+  bjSettleKey,
+  DealerRevealView,
+  dealerRevealView,
+  finalRevealStage,
+  preSettleBjCredits,
+  stepDelayMs,
+} from './bjReveal';
 import CardView from './Card';
+import { WinTier } from './WinCelebration';
 import useHotkeys from './useHotkeys';
 import { fmt } from './persist';
 import { sfx } from './sfx';
@@ -58,11 +69,27 @@ const GAME_LABEL: Record<GameSel, string> = {
 };
 
 export default function Tournament({
+  screenName,
+  onUpdateName,
+  onTournamentPayout,
+  celebrate,
   initialRoom,
+  turbo = false,
   onExit,
 }: {
+  /** Saved BCC player screen name (used in both solo & tournament play). */
+  screenName: string;
+  onUpdateName: (name: string) => void;
+  /** Called once when a match finishes to add the player's prize to their main bankroll. */
+  onTournamentPayout: (
+    matchKey: string,
+    amount: number,
+    outcome: 'win' | 'lose' | 'draw',
+  ) => void;
+  celebrate: (tier: WinTier, title: string, amountText?: string) => void;
   /** Room code from the URL (?t=CODE) — auto-joins as guest. */
   initialRoom?: string;
+  turbo?: boolean;
   onExit: () => void;
 }) {
   const [status, setStatus] = useState<ConnStatus>('idle');
@@ -70,24 +97,42 @@ export default function Tournament({
   const [error, setError] = useState<string | null>(null);
   const [oppNote, setOppNote] = useState<string | null>(null);
   const [menu, setMenu] = useState<Menu>(initialRoom ? 'join' : 'choose');
-  const [name, setName] = useState('');
+  const [name, setName] = useState(screenName);
   const [joinCode, setJoinCode] = useState((initialRoom ?? '').toUpperCase());
   const [rounds, setRounds] = useState(3);
   const [games, setGames] = useState<GameSel>('both');
   const [localHolds, setLocalHolds] = useState<boolean[] | null>(null);
   const [copied, setCopied] = useState(false);
+  const [reveal, setReveal] = useState<{ key: string; stage: number }>({ key: '', stage: 0 });
+  const [overHeld, setOverHeld] = useState(false);
 
   const clientRef = useRef<TournamentClient | null>(null);
+  const viewRef = useRef<MatchView | null>(null);
+  const matchEpochRef = useRef(0);
   const nameRef = useRef(name);
   nameRef.current = name;
+  const paidKeysRef = useRef(new Set<string>());
+  const payoutCbRef = useRef(onTournamentPayout);
+  payoutCbRef.current = onTournamentPayout;
+  const celebrateRef = useRef(celebrate);
+  celebrateRef.current = celebrate;
+
+  // Keep local form name synced with saved screenName if updated in Settings
+  useEffect(() => {
+    if (screenName && !view) setName(screenName);
+  }, [screenName, view]);
 
   function connect(role: 'host' | 'guest', extra: { room?: string; create?: CreateMatch }) {
     const c = clientRef.current;
     if (!c) return;
     setError(null);
+    const chosen = nameRef.current.trim().slice(0, 20);
+    if (chosen && chosen !== screenName) {
+      onUpdateName(chosen);
+    }
     c.connect({
       role,
-      name: nameRef.current.trim() || (role === 'host' ? 'Host' : 'Guest'),
+      name: chosen || screenName || (role === 'host' ? 'Host' : 'Guest'),
       ...extra,
     });
   }
@@ -99,13 +144,51 @@ export default function Tournament({
     const client = new TournamentClient({
       onMsg: (msg) => {
         if (msg.t === 'welcome' || msg.t === 'state') {
-          setView(msg.view);
+          const prev = viewRef.current;
+          const next = msg.view;
+          const restarting =
+            prev !== null &&
+            (prev.phase === 'over' || prev.phase === 'lobby') &&
+            next.phase !== 'lobby' &&
+            next.phase !== 'over';
+          if (restarting || (prev !== null && prev.roomId !== next.roomId)) {
+            matchEpochRef.current += 1;
+          }
+          const epoch = matchEpochRef.current;
+          const nextKey = bjSettleKey(next, epoch);
+
+          if (msg.t === 'welcome' && prev === null) {
+            // Fresh join / page refresh into an already-settled or finished match:
+            // show the settled table directly instead of replaying old draws.
+            if (nextKey) {
+              setReveal({ key: nextKey, stage: finalRevealStage(next.bj) });
+            } else {
+              setReveal({ key: '', stage: 0 });
+            }
+            setOverHeld(false);
+          } else if (next.phase === 'lobby' || next.phase === 'playing') {
+            setReveal({ key: '', stage: 0 });
+            setOverHeld(false);
+          } else if (next.phase === 'over') {
+            // If a bust-out ended the match directly on a newly settled BJ hand,
+            // stay on the table while the dealer plays out their draws.
+            const prevKey = bjSettleKey(prev, epoch);
+            setOverHeld(Boolean(nextKey && nextKey !== prevKey));
+          } else {
+            setOverHeld(false);
+          }
+
+          viewRef.current = next;
+          setView(next);
           if (msg.t === 'welcome') setError(null);
         } else if (msg.t === 'error') {
           if (msg.code === 'no-room' || msg.code === 'seat-taken') {
             // Unjoinable — drop back to the menu with the reason.
             client.disconnect();
+            viewRef.current = null;
             setView(null);
+            setReveal({ key: '', stage: 0 });
+            setOverHeld(false);
             setMenu('join');
             setError(msg.message);
           } else {
@@ -125,6 +208,7 @@ export default function Tournament({
     return () => {
       client.disconnect();
       clientRef.current = null;
+      viewRef.current = null;
     };
   }, []);
 
@@ -152,7 +236,35 @@ export default function Tournament({
     setLocalHolds(null);
   }, [handKey]);
 
-  // Sound cues on hand transitions.
+  // --- Blackjack dealer draw reveal pacing ------------------------------------
+
+  const bj = view?.bj ?? null;
+  const job = view?.job ?? null;
+  const settleKey = bjSettleKey(view, matchEpochRef.current);
+  const drawnCount = bj?.settled ? bj.dealerDrawn.length : 0;
+  const finalStage = finalRevealStage(bj);
+  const activeStage = settleKey ? (reveal.key === settleKey ? reveal.stage : 0) : 0;
+  const bjReveal: DealerRevealView | null = bj ? dealerRevealView(bj, activeStage) : null;
+
+  useEffect(() => {
+    if (!settleKey || activeStage >= finalStage) return;
+    const delay = stepDelayMs(drawnCount, activeStage, turbo);
+    const timer = window.setTimeout(() => {
+      const nextStage = activeStage + 1;
+      if (nextStage === 1) {
+        sfx.flip();
+      } else if (nextStage <= 1 + drawnCount) {
+        sfx.deal();
+      } else {
+        playBjOutcomeSfx(viewRef.current, celebrateRef.current);
+      }
+      setReveal({ key: settleKey, stage: nextStage });
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [settleKey, activeStage, finalStage, drawnCount, turbo]);
+
+  // Sound cues on hand transitions (BJ settlement cues run in sync with the
+  // dealer reveal above so the outcome is never spoiled mid-draw).
   const lastKeyRef = useRef('');
   useEffect(() => {
     if (!view || view.phase === 'lobby' || view.phase === 'over') return;
@@ -161,12 +273,50 @@ export default function Tournament({
     const prev = lastKeyRef.current;
     lastKeyRef.current = key;
     if (view.phase === 'playing' && !prev.endsWith(':playing')) sfx.deal();
-    if (view.phase === 'settling' && prev.endsWith(':playing')) {
+    if (view.phase === 'settling' && view.job && prev.endsWith(':playing')) {
+      const myHand = view.job.hands[view.you];
       const net = yourNet(view);
-      if (net > 0) sfx.win();
-      else if (net < 0) sfx.flip();
+      if (myHand.result === 'royalFlush') {
+        sfx.megaWin();
+        celebrateRef.current('mega', 'ROYAL FLUSH!!', `+${fmt(myHand.payout ?? 0)} CR`);
+      } else if (
+        myHand.result === 'straightFlush' ||
+        myHand.result === 'fourKind' ||
+        myHand.result === 'fullHouse'
+      ) {
+        sfx.bigWin();
+        celebrateRef.current('big', HAND_LABEL[myHand.result].toUpperCase(), `+${fmt(myHand.payout ?? 0)} CR`);
+      } else if (
+        myHand.result === 'flush' ||
+        myHand.result === 'straight' ||
+        myHand.result === 'threeKind'
+      ) {
+        sfx.mediumWin();
+        celebrateRef.current('medium', HAND_LABEL[myHand.result].toUpperCase(), `+${fmt(myHand.payout ?? 0)} CR`);
+      } else if (net > 0) {
+        sfx.win();
+      } else if (net === 0) {
+        sfx.push();
+      } else {
+        sfx.lose();
+      }
     }
   }, [view, handKey]);
+
+  // Credit tournament bankroll reward once the OverPanel is reached!
+  const overVisible = view !== null && view.phase === 'over' && !(view.bj && overHeld);
+  useEffect(() => {
+    if (!overVisible || !view || !view.rewards) return;
+    const matchKey = `${view.roomId}:${view.matchId}`;
+    if (paidKeysRef.current.has(matchKey)) return;
+    paidKeysRef.current.add(matchKey);
+    const amount = view.rewards[view.you];
+    const outcome: 'win' | 'lose' | 'draw' =
+      view.winner === null ? 'draw' : view.winner === view.you ? 'win' : 'lose';
+    if (amount > 0) {
+      payoutCbRef.current(matchKey, amount, outcome);
+    }
+  }, [overVisible, view]);
 
   // --- intents -----------------------------------------------------------------
 
@@ -181,15 +331,13 @@ export default function Tournament({
     const next = [...held];
     next[i] = !next[i];
     setLocalHolds(next);
-    clientRef.current?.send({ t: 'holds', holds: next });
     sfx.click();
   }
 
   function confirmHolds() {
     if (!view?.job || !view.job.canHold || view.job.youConfirmed) return;
     const held = localHolds ?? view.job.hands[view.you].held;
-    clientRef.current?.send({ t: 'holds', holds: held });
-    clientRef.current?.send({ t: 'ready' });
+    clientRef.current?.send({ t: 'ready', holds: held });
     sfx.click();
   }
 
@@ -203,6 +351,11 @@ export default function Tournament({
     sfx.chip();
   }
 
+  function dismissOverHold() {
+    sfx.click();
+    setOverHeld(false);
+  }
+
   function copy(text: string) {
     navigator.clipboard?.writeText(text).then(
       () => {
@@ -213,12 +366,25 @@ export default function Tournament({
     );
   }
 
-  // --- hotkeys -------------------------------------------------------------------
+  // --- derived view flags & hotkeys --------------------------------------------
 
-  const bj = view?.bj ?? null;
-  const job = view?.job ?? null;
   const playing = view?.phase === 'playing';
-  const myTurnBJ = playing && bj !== null && bj.turn === (view?.you ?? 0);
+  const myTurnBJ = playing && bj !== null && !bj.done[view?.you ?? 0] && bj.legalActions.length > 0;
+  const canReady =
+    view?.phase === 'settling' && (!bj || (bjReveal !== null && bjReveal.resultsVisible));
+  const showBjBoard =
+    view !== null &&
+    bj !== null &&
+    bjReveal !== null &&
+    (view.phase === 'playing' || view.phase === 'settling' || (view.phase === 'over' && overHeld));
+  const showJobBoard =
+    view !== null && job !== null && (view.phase === 'playing' || view.phase === 'settling');
+  const showOverPanel = view !== null && view.phase === 'over' && !showBjBoard;
+  const canDismissOver =
+    showBjBoard && view?.phase === 'over' && bjReveal !== null && bjReveal.resultsVisible;
+
+  const creditOverrides =
+    view && bjReveal && bjReveal.revealing ? preSettleBjCredits(view) : null;
 
   useHotkeys(
     view
@@ -232,7 +398,7 @@ export default function Tournament({
                 p: () => bj.legalActions.includes('split') && sendAction('split'),
               }
             : {}),
-          ...(job && job.canHold && !job.youConfirmed
+          ...(playing && job && job.canHold && !job.youConfirmed
             ? {
                 1: () => toggleHold(0),
                 2: () => toggleHold(1),
@@ -242,12 +408,14 @@ export default function Tournament({
               }
             : {}),
           space: () => {
-            if (view.phase === 'settling') sendReady();
-            else if (job && job.canHold && !job.youConfirmed) confirmHolds();
+            if (canReady) sendReady();
+            else if (canDismissOver) dismissOverHold();
+            else if (playing && job && job.canHold && !job.youConfirmed) confirmHolds();
           },
           enter: () => {
-            if (view.phase === 'settling') sendReady();
-            else if (job && job.canHold && !job.youConfirmed) confirmHolds();
+            if (canReady) sendReady();
+            else if (canDismissOver) dismissOverHold();
+            else if (playing && job && job.canHold && !job.youConfirmed) confirmHolds();
           },
         }
       : { escape: onExit },
@@ -305,39 +473,139 @@ export default function Tournament({
 
       {view && (
         <>
-          <PlayerStrip view={view} />
+          <PlayerStrip view={view} creditOverrides={creditOverrides} />
 
-          {view.phase === 'lobby' && <LobbyPanel view={view} onStart={startMatch} onCopy={copy} copied={copied} />}
-
-          {view.phase === 'playing' && bj && <BjBoard view={view} onAct={sendAction} />}
-          {view.phase === 'playing' && job && (
-            <JobBoard view={view} held={localHolds ?? job.hands[you].held} onToggle={toggleHold}
-              onConfirm={confirmHolds} />
+          {view.phase === 'lobby' && (
+            <LobbyPanel view={view} onStart={startMatch} onCopy={copy} copied={copied} />
           )}
 
-          {view.phase === 'settling' && (
-            <SettlePanel view={view} onReady={sendReady} />
+          {showBjBoard && bj && bjReveal && (
+            <>
+              <BjBoard view={view} reveal={bjReveal} handKey={handKey} />
+              <div className="controls mp-controls">
+                {view.phase === 'playing' && (
+                  <div className="action-controls">
+                    {bj.legalActions.length > 0 ? (
+                      <>
+                        {bj.legalActions.includes('hit') && (
+                          <button className="btn btn-primary btn-big" onClick={() => sendAction('hit')}>
+                            HIT <span className="keycap btn-key">H</span>
+                          </button>
+                        )}
+                        {bj.legalActions.includes('stand') && (
+                          <button className="btn btn-big" onClick={() => sendAction('stand')}>
+                            STAND <span className="keycap btn-key">S</span>
+                          </button>
+                        )}
+                        {bj.legalActions.includes('double') && (
+                          <button className="btn btn-big" onClick={() => sendAction('double')}>
+                            DOUBLE <span className="keycap btn-key">D</span>
+                          </button>
+                        )}
+                        {bj.legalActions.includes('split') && (
+                          <button className="btn btn-big" onClick={() => sendAction('split')}>
+                            SPLIT <span className="keycap btn-key">P</span>
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <div className="mp-lobby-wait">
+                        waiting for {view.players[1 - you].name}…
+                      </div>
+                    )}
+                  </div>
+                )}
+                {bj.settled && bjReveal.revealing && (
+                  <div className="mp-dealer-wait">
+                    {bjReveal.holeVisible ? 'DEALER DRAWING…' : "DEALER'S TURN…"}
+                  </div>
+                )}
+                {view.phase === 'settling' && bjReveal.resultsVisible && (
+                  <SettlePanel view={view} onReady={sendReady} />
+                )}
+                {view.phase === 'over' && bjReveal.resultsVisible && (
+                  <SettleOverPanel view={view} onContinue={dismissOverHold} />
+                )}
+              </div>
+            </>
           )}
 
-          {view.phase === 'over' && <OverPanel view={view} onRestart={startMatch} />}
+          {showJobBoard && job && (
+            <>
+              <JobBoard
+                view={view}
+                held={localHolds ?? job.hands[you].held}
+                handKey={handKey}
+                onToggle={toggleHold}
+              />
+              <div className="controls mp-controls">
+                {view.phase === 'playing' && (
+                  <div className="action-controls">
+                    {!job.youConfirmed ? (
+                      <button className="btn btn-primary btn-big" onClick={confirmHolds}>
+                        CONFIRM HOLDS <span className="keycap btn-key">␣</span>
+                      </button>
+                    ) : (
+                      <div className="mp-lobby-wait">
+                        {job.oppConfirmed
+                          ? 'settling…'
+                          : `waiting for ${view.players[1 - you].name}…`}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {view.phase === 'settling' && (
+                  <SettlePanel view={view} onReady={sendReady} />
+                )}
+              </div>
+            </>
+          )}
+
+          {showOverPanel && <OverPanel view={view} onRestart={startMatch} />}
         </>
       )}
 
       <div className="mp-footnote">
         fixed bet {TOURNAMENT_BET} cr/hand · each player starts with {TOURNAMENT_START_CREDITS} cr ·
-        one shared deck per hand — pure fair race
+        duplicated deck per hand — pure fair skill test
       </div>
     </div>
   );
 }
 
-/** Net credits earned on the just-settled hand (for sound cues). */
+/** Net credits earned on the just-settled hand (for sound cues & banner). */
 function yourNet(view: MatchView): number {
   if (view.bj) {
     return view.bj.hands[view.you].reduce((s, h) => s + (h.net ?? 0), 0);
   }
   if (view.job) return view.job.hands[view.you].net ?? 0;
   return 0;
+}
+
+function playBjOutcomeSfx(
+  view: MatchView | null,
+  celebrate?: (tier: WinTier, title: string, amountText?: string) => void,
+): void {
+  if (!view?.bj) return;
+  const hands = view.bj.hands[view.you];
+  const results = hands.map((h) => h.result);
+  const has21Win = hands.some((h) => h.result === 'win' && h.total === 21);
+  const net = yourNet(view);
+  if (results.includes('blackjack')) {
+    sfx.blackjack();
+    celebrate?.('big', 'NATURAL BLACKJACK · 3:1!', `+${fmt(net)} CR`);
+  } else if (has21Win && net > 0) {
+    sfx.mediumWin();
+    celebrate?.('medium', '21! PAYS 2:1!', `+${fmt(net)} CR`);
+  } else if (net > 0) {
+    sfx.win();
+  } else if (net === 0) {
+    sfx.push();
+  } else if (results.every((r) => r === 'bust')) {
+    sfx.bust();
+  } else {
+    sfx.lose();
+  }
 }
 
 // --- menu -------------------------------------------------------------------------
@@ -362,7 +630,13 @@ function MenuScreen(props: {
     <div className="mp-menu">
       <div className="mp-menu-title">TWO-PLAYER TOURNAMENT</div>
       <div className="mp-menu-sub">
-        shared deck · fixed {TOURNAMENT_BET} cr bets · {TOURNAMENT_START_CREDITS} cr each · most credits wins
+        duplicate deck · fixed {TOURNAMENT_BET} cr bets · {TOURNAMENT_START_CREDITS} cr each · both
+        players earn bankroll prizes!
+      </div>
+      <div className="mp-prize-preview">
+        🏆 WINNER: <b>+{fmt(rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND)} CR</b> · 🎁 RUNNER-UP (50%):{' '}
+        <b>+{fmt(Math.round(rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND * TOURNAMENT_LOSE_PRIZE_RATIO))} CR</b>{' '}
+        added straight to your bankroll!
       </div>
 
       {menu === 'choose' && (
@@ -452,13 +726,19 @@ function MenuScreen(props: {
 
 // --- shared bits --------------------------------------------------------------------
 
-function PlayerStrip({ view }: { view: MatchView }) {
+function PlayerStrip({
+  view,
+  creditOverrides,
+}: {
+  view: MatchView;
+  creditOverrides?: [number, number] | null;
+}) {
   return (
     <div className="mp-players">
       {view.players.map((p, i) => (
         <div key={i} className={`mp-player-chip${p.isYou ? ' mp-player-you' : ''}${p.connected ? '' : ' mp-player-off'}`}>
           <span className="mp-player-name">{p.name}{p.isYou ? ' (you)' : ''}</span>
-          <span className="mp-player-credits">{fmt(p.credits)} CR</span>
+          <span className="mp-player-credits">{fmt(creditOverrides ? creditOverrides[i] : p.credits)} CR</span>
           <span className="mp-player-dot" title={p.connected ? 'connected' : 'disconnected'}>
             {p.connected ? '●' : '○'}
           </span>
@@ -502,6 +782,10 @@ function LobbyPanel({
         {view.config.rounds} round{view.config.rounds > 1 ? 's' : ''} · {GAME_LABEL[view.config.games]} ·{' '}
         {HANDS_PER_ROUND} hands per round · {TOURNAMENT_BET} cr per hand
       </div>
+      <div className="mp-prize-preview">
+        🏆 BANKROLL PRIZES: Winner +{fmt(view.config.rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND)} CR ·
+        Runner-up +{fmt(Math.round(view.config.rounds * TOURNAMENT_WIN_PRIZE_PER_ROUND * TOURNAMENT_LOSE_PRIZE_RATIO))} CR
+      </div>
       {host ? (
         <button className="btn btn-primary btn-big" disabled={!bothIn} onClick={onStart}>
           {bothIn ? 'START TOURNAMENT' : 'WAITING FOR PLAYER…'}
@@ -517,41 +801,91 @@ function LobbyPanel({
 
 function BjBoard({
   view,
-  onAct,
+  reveal,
+  handKey,
 }: {
   view: MatchView;
-  onAct: (a: 'hit' | 'stand' | 'double' | 'split') => void;
+  reveal: DealerRevealView;
+  handKey: string;
 }) {
   const bj = view.bj!;
   const you = view.you;
   const settled = bj.settled;
+  const moreDraws = reveal.visibleDrawn.length < bj.dealerDrawn.length;
+  const dealerActLabel = !reveal.revealing
+    ? ''
+    : !reveal.holeVisible
+      ? ' — TO ACT'
+      : moreDraws
+        ? ' — DRAWING'
+        : '';
+
+  const dealerTotalText = reveal.holeVisible
+    ? `${reveal.dealerTotal}${reveal.dealerSoft && reveal.revealing && moreDraws ? ' (soft)' : ''}${
+        reveal.dealerBust ? ' — BUST' : reveal.dealerBJ ? ' — BLACKJACK' : ''
+      }`
+    : `${reveal.dealerTotal}+`;
+
+  const message =
+    settled && reveal.resultsVisible && view.phase === 'over'
+      ? reveal.dealerBJ
+        ? 'Dealer blackjack — match over'
+        : reveal.dealerBust
+          ? `Dealer busts with ${reveal.dealerTotal} — match over`
+          : `Dealer stands on ${reveal.dealerTotal} — match over`
+      : reveal.message ??
+        (!bj.done[you] ? 'your move' : `waiting for ${view.players[1 - you].name}…`);
+
   return (
     <div className="felt mp-felt">
-      <div className="seat-label">DEALER{settled ? ` — ${bj.dealerTotal}` : ''}</div>
-      <div className="cards-row">
-        <CardView card={bj.dealerUp} dealt />
-        <CardView card={bj.dealerHole ?? undefined} faceDown={bj.dealerHole === null} dealt />
-        {bj.dealerDrawn.map((c, i) => (
-          <CardView key={i} card={c} dealt />
-        ))}
+      <div className="felt-rule">
+        NATURAL BLACKJACK PAYS 3:1 · ANY 21 PAYS 2:1 · PLAYER WINS 21 PUSHES
       </div>
-      {!settled && <div className="hand-total">{bj.dealerTotal}+</div>}
+      <div className={`dealer-area mp-dealer${reveal.revealing ? ' hand-active' : ''}`}>
+        <div className="seat-label">DEALER{dealerActLabel}</div>
+        <div className="cards-row">
+          <CardView key={`up-${handKey}`} card={bj.dealerUp} dealt />
+          {reveal.holeVisible && bj.dealerHole !== null ? (
+            <CardView key={`hole-up-${handKey}`} card={bj.dealerHole} flipped />
+          ) : (
+            <CardView key={`hole-down-${handKey}`} faceDown dealt />
+          )}
+          {reveal.visibleDrawn.map((c, i) => (
+            <CardView key={`drawn-${handKey}-${i}`} card={c} dealt />
+          ))}
+        </div>
+        <div className="hand-total">{dealerTotalText}</div>
+      </div>
 
       <div className="players-area">
         {[0, 1].map((p) => (
-          <div key={p} className={`player-hand${bj.turn === p && !settled ? ' hand-active' : ''}`}>
+          <div key={p} className={`player-hand${!settled && p === you && !bj.done[you] ? ' hand-active' : ''}`}>
             <div className="seat-label">
               {view.players[p].name}
-              {bj.turn === p && !settled ? ' — TO ACT' : ''}
+              {!settled && (bj.done[p] ? ' — DONE' : p === you ? ' — TO ACT' : ' — THINKING')}
             </div>
             {bj.hands[p].map((h, hi) => (
-              <div key={hi} className="mp-bj-hand">
+              <div
+                key={hi}
+                className={`mp-bj-hand${
+                  !settled && p === you && !bj.done[you] && bj.hands[p].length > 1 && hi === bj.activeHand
+                    ? ' mp-bj-hand-active'
+                    : ''
+                }`}
+              >
                 <div className="cards-row">
                   {h.hidden
                     ? Array.from({ length: h.cardCount }, (_, i) => (
-                        <CardView key={i} faceDown dealt />
+                        <CardView key={`h-${handKey}-${p}-${hi}-${i}`} faceDown dealt />
                       ))
-                    : h.cards.map((c, i) => <CardView key={i} card={c} dealt />)}
+                    : h.cards.map((c, i) => (
+                        <CardView
+                          key={`c-${handKey}-${p}-${hi}-${i}-${c}`}
+                          card={c}
+                          dealt={p === you}
+                          flipped={p !== you}
+                        />
+                      ))}
                 </div>
                 <div className="hand-meta">
                   <span className="hand-bet">{h.bet} cr</span>
@@ -561,7 +895,7 @@ function BjBoard({
                       {h.soft ? ' (soft)' : ''}
                     </span>
                   )}
-                  {settled && h.result && (
+                  {reveal.resultsVisible && h.result && (
                     <span className={`hand-result ${BJ_RESULT_CLASS[h.result]}`}>
                       {h.result}
                       {h.net !== null && h.net !== 0 ? ` ${h.net > 0 ? '+' : ''}${h.net}` : ''}
@@ -574,36 +908,7 @@ function BjBoard({
         ))}
       </div>
 
-      <div className="message-bar">
-        {settled
-          ? 'hand settled — press READY for the next one'
-          : bj.turn === you
-            ? 'your turn'
-            : `${view.players[1 - you].name} is thinking…`}
-      </div>
-
-      <div className="action-controls">
-        {bj.legalActions.includes('hit') && (
-          <button className="btn btn-primary" onClick={() => onAct('hit')}>
-            HIT <span className="keycap btn-key">H</span>
-          </button>
-        )}
-        {bj.legalActions.includes('stand') && (
-          <button className="btn" onClick={() => onAct('stand')}>
-            STAND <span className="keycap btn-key">S</span>
-          </button>
-        )}
-        {bj.legalActions.includes('double') && (
-          <button className="btn" onClick={() => onAct('double')}>
-            DOUBLE <span className="keycap btn-key">D</span>
-          </button>
-        )}
-        {bj.legalActions.includes('split') && (
-          <button className="btn" onClick={() => onAct('split')}>
-            SPLIT <span className="keycap btn-key">P</span>
-          </button>
-        )}
-      </div>
+      <div className="message-bar">{message}</div>
     </div>
   );
 }
@@ -613,13 +918,13 @@ function BjBoard({
 function JobBoard({
   view,
   held,
+  handKey,
   onToggle,
-  onConfirm,
 }: {
   view: MatchView;
   held: boolean[];
+  handKey: string;
   onToggle: (i: number) => void;
-  onConfirm: () => void;
 }) {
   const job = view.job!;
   const you = view.you;
@@ -640,19 +945,19 @@ function JobBoard({
         <div className="cards-row vp-cards">
           {h.hidden
             ? Array.from({ length: h.cardCount }, (_, i) => (
-                <div key={i} className="vp-slot">
+                <div key={`h-${handKey}-${p}-${i}`} className="vp-slot">
                   <CardView faceDown dealt />
                 </div>
               ))
             : h.cards.map((c, i) => (
                 <button
-                  key={i}
+                  key={`c-${handKey}-${p}-${i}-${c}`}
                   className={`vp-slot${isYou && held[i] ? ' vp-held' : ''}`}
                   disabled={isYou ? !job.canHold || job.youConfirmed : true}
                   onClick={() => isYou && onToggle(i)}
                   title={isYou ? `hold card ${i + 1}` : undefined}
                 >
-                  <CardView card={c} dealt />
+                  <CardView card={c} dealt={isYou} flipped={!isYou} />
                   {isYou && (
                     <span className="vp-hold-label">{held[i] ? 'HELD' : `hold ${i + 1}`}</span>
                   )}
@@ -676,7 +981,9 @@ function JobBoard({
   return (
     <div className="felt mp-felt">
       {row(opp, true)}
-      <div className="felt-rule">JACKS OR BETTER · 12/9 PAY TABLE · SHARED DECK</div>
+      <div className="felt-rule">
+        JACKS OR BETTER · 12/9/5/4/3 BOOSTED PAY TABLE · DUPLICATE DECK
+      </div>
       {row(you, false)}
 
       <div className="message-bar">
@@ -687,14 +994,6 @@ function JobBoard({
               ? 'settling…'
               : `waiting for ${view.players[opp].name} to confirm…`
             : 'click cards (or keys 1–5) to hold, then confirm'}
-      </div>
-
-      <div className="action-controls">
-        {!settled && !job.youConfirmed && (
-          <button className="btn btn-primary" onClick={onConfirm}>
-            CONFIRM HOLDS <span className="keycap btn-key">␣</span>
-          </button>
-        )}
       </div>
     </div>
   );
@@ -722,21 +1021,51 @@ function SettlePanel({ view, onReady }: { view: MatchView; onReady: () => void }
   );
 }
 
+function SettleOverPanel({ view, onContinue }: { view: MatchView; onContinue: () => void }) {
+  const net = yourNet(view);
+  return (
+    <div className="mp-settle">
+      <div className={`mp-settle-net ${net > 0 ? 'mp-settle-win' : net < 0 ? 'mp-settle-loss' : ''}`}>
+        {net > 0 ? `YOU WIN ${net} CR` : net < 0 ? `YOU LOSE ${-net} CR` : 'PUSH'}
+      </div>
+      <button className="btn btn-primary btn-big" onClick={onContinue}>
+        VIEW FINAL RESULTS <span className="keycap btn-key">␣</span>
+      </button>
+    </div>
+  );
+}
+
 function OverPanel({ view, onRestart }: { view: MatchView; onRestart: () => void }) {
   const you = view.you;
   const draw = view.winner === null;
   const youWon = view.winner === you;
+  const myReward = view.rewards ? view.rewards[you] : 0;
   return (
     <div className="mp-over">
       <div className={`mp-over-title ${draw ? '' : youWon ? 'mp-settle-win' : 'mp-settle-loss'}`}>
-        {draw ? 'DRAW' : youWon ? 'YOU WIN THE TOURNAMENT' : `${view.players[view.winner!].name} WINS`}
+        {draw ? 'DRAW' : youWon ? '🏆 YOU WIN THE TOURNAMENT!' : `${view.players[view.winner!].name} WINS`}
       </div>
       {view.winReason && <div className="mp-over-reason">{view.winReason}</div>}
+      {myReward > 0 && (
+        <div className={`mp-over-payout${youWon ? ' mp-over-payout-win' : ''}`}>
+          <div className="mp-over-payout-label">
+            {draw
+              ? '🤝 BENEVOLENCE SPLIT PRIZE CREDITED'
+              : youWon
+                ? '🏆 CHAMPION BANKROLL PRIZE CREDITED'
+                : '🎁 50% RUNNER-UP BENEVOLENCE PAYOUT CREDITED'}
+          </div>
+          <div className="mp-over-payout-amt">+{fmt(myReward)} CR ADDED TO YOUR BANKROLL!</div>
+        </div>
+      )}
       <div className="mp-over-scores">
         {view.players.map((p, i) => (
           <div key={i} className="mp-over-score">
             <span>{p.name}</span>
-            <b>{fmt(p.credits)} CR</b>
+            <b>
+              {fmt(p.credits)} CR
+              {view.rewards && view.rewards[i] > 0 ? ` (+${fmt(view.rewards[i])} prize)` : ''}
+            </b>
           </div>
         ))}
       </div>

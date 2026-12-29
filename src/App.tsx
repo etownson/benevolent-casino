@@ -1,18 +1,46 @@
 /**
- * Benevolent Casino Corp — app shell.
- * Owns the bankroll, the universal rebate meter, settings and persistence.
- * Every credit is fictional; every rule is verified by simulation.
+ * Benevolence Casino Corporation — app shell.
+ * Owns persistent bankroll, player profile & screen name, 5-reward prize
+ * progression, themes, audio/music mixer, periodic BCC prize teases, and
+ * non-blocking eye-candy celebrations across Floor, Blackjack, Video Poker,
+ * and 2-Player Tournament.
  */
-import { useEffect, useRef, useState } from 'react';
-import { makeRebateState, deserializeRebate, recordPlay, PlayRecorded, RebateState } from './core/rebate';
-import { DEFAULT_SETTINGS, Settings, START_BANKROLL, fmt, loadPersisted, savePersisted } from './ui/persist';
-import { setMuted, sfx } from './ui/sfx';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  makeRebateState,
+  deserializeRebate,
+  recordPlay,
+  PlayRecorded,
+  RebateState,
+} from './core/rebate';
+import {
+  GOAL_CREDITS,
+  PlayerProfile,
+  Settings,
+  START_BANKROLL,
+  fmt,
+  loadPersisted,
+  savePersisted,
+} from './ui/persist';
+import {
+  buildTeaseAnnouncement,
+  getPrizeHype,
+  getSelfWorthTier,
+  TOTAL_REWARDS,
+} from './ui/progression';
+import { ThemeId } from './ui/themes';
+import { setSfxVolume, sfx } from './ui/sfx';
+import { attachMusicLifecycle, setMusicVolume } from './ui/music';
 import Floor from './ui/Floor';
 import BlackjackTable from './ui/BlackjackTable';
 import VideoPoker from './ui/VideoPoker';
 import Tournament from './ui/Tournament';
 import RebateMeter from './ui/RebateMeter';
 import HotkeyLegend from './ui/HotkeyLegend';
+import OnboardingModal from './ui/OnboardingModal';
+import SettingsModal from './ui/SettingsModal';
+import PrizeCeremonyModal from './ui/PrizeCeremonyModal';
+import WinCelebration, { CelebrationEvent, WinTier } from './ui/WinCelebration';
 
 type Screen = 'floor' | 'blackjack' | 'videopoker' | 'tournament';
 
@@ -21,13 +49,27 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>('floor');
   const [bankroll, setBankroll] = useState(initial.current.bankroll);
   const [settings, setSettings] = useState<Settings>(initial.current.settings);
+  const [profile, setProfile] = useState<PlayerProfile>(initial.current.profile);
   const [showSettings, setShowSettings] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(!initial.current.profile.onboarded);
+  const [prizeModalMode, setPrizeModalMode] = useState<'redeem' | 'family-finale' | null>(null);
+  const [teaseToast, setTeaseToast] = useState<string | null>(null);
+  const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
+
   const rebateRef = useRef<RebateState>(deserializeRebate(initial.current.rebate));
   const [rebateTick, setRebateTick] = useState(0);
+  const bankrollRef = useRef(bankroll);
+  bankrollRef.current = bankroll;
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const celIdRef = useRef(0);
+  const celTimerRef = useRef<number | null>(null);
+  const teaseTimerRef = useRef<number | null>(null);
+  /** If the player clicks "claim later", suppress auto-popup for this reward tier. */
+  const snoozedRewardRef = useRef<number>(-1);
 
-  // Deep link (?t=CODE): land straight in the tournament as a guest, then
-  // strip the param so a later visit to the Floor doesn't re-join.
+  // Deep link (?t=CODE): land in the tournament as a guest (after onboarding if first-time).
   const [inviteRoom, setInviteRoom] = useState<string | null>(null);
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -43,46 +85,231 @@ export default function App() {
     );
     if (code.length === 5) {
       setInviteRoom(code);
-      setScreen('tournament');
+      if (initial.current.profile.onboarded) {
+        setScreen('tournament');
+      }
     }
   }, []);
 
-  // mute flag follows the sound setting
+  // Apply active theme to <html> so the entire viewport (including body) themes seamlessly.
   useEffect(() => {
-    setMuted(!settings.sound);
-  }, [settings.sound]);
+    document.documentElement.setAttribute('data-theme', settings.theme);
+  }, [settings.theme]);
 
-  // persist on every change
+  // Sync audio volumes + lifecycle
+  useEffect(() => {
+    setSfxVolume(settings.sfxVolume);
+  }, [settings.sfxVolume]);
+
+  useEffect(() => {
+    setMusicVolume(settings.musicVolume);
+  }, [settings.musicVolume]);
+
+  useEffect(() => {
+    setSfxVolume(initial.current.settings.sfxVolume);
+    setMusicVolume(initial.current.settings.musicVolume);
+    return attachMusicLifecycle();
+  }, []);
+
+  // Persist on every state change (retains credit balances, screen name, unlocked themes, settings)
   useEffect(() => {
     savePersisted({
       bankroll,
       rebate: JSON.stringify(rebateRef.current),
       settings,
+      profile,
     });
-  }, [bankroll, settings, screen, rebateTick]);
+  }, [bankroll, settings, profile, screen, rebateTick]);
+
+  const showTease = useCallback((text: string) => {
+    setTeaseToast(text);
+    if (teaseTimerRef.current !== null) window.clearTimeout(teaseTimerRef.current);
+    teaseTimerRef.current = window.setTimeout(() => {
+      setTeaseToast(null);
+      teaseTimerRef.current = null;
+    }, 6500);
+  }, []);
+
+  const celebrate = useCallback((tier: WinTier, title: string, amountText?: string) => {
+    celIdRef.current += 1;
+    setCelebration({ id: celIdRef.current, tier, title, amountText });
+    if (celTimerRef.current !== null) window.clearTimeout(celTimerRef.current);
+    const dur = tier === 'mega' ? 2800 : tier === 'big' ? 2100 : tier === 'medium' ? 1650 : 1200;
+    celTimerRef.current = window.setTimeout(() => {
+      setCelebration(null);
+      celTimerRef.current = null;
+    }, dur);
+  }, []);
+
+  // Auto-open the Grand Prize Ceremony when player crosses their credit goal,
+  // or resume the Benevolence Family Finale if all 5 rewards were claimed before seeing it.
+  useEffect(() => {
+    if (showOnboarding || prizeModalMode !== null || screen === 'tournament') return;
+    if (profile.rewardsClaimed >= TOTAL_REWARDS && !profile.familyFinaleSeen) {
+      sfx.megaWin();
+      setPrizeModalMode('family-finale');
+      return;
+    }
+    if (
+      profile.rewardsClaimed < TOTAL_REWARDS &&
+      bankroll >= profile.goalCredits &&
+      snoozedRewardRef.current !== profile.rewardsClaimed
+    ) {
+      const t = window.setTimeout(() => {
+        sfx.megaWin();
+        celebrate('mega', 'ULTIMATE SELF-WORTH ACHIEVED!', `${fmt(bankrollRef.current)} CR`);
+        setPrizeModalMode('redeem');
+      }, 900);
+      return () => window.clearTimeout(t);
+    }
+  }, [
+    bankroll,
+    profile.goalCredits,
+    profile.rewardsClaimed,
+    profile.familyFinaleSeen,
+    showOnboarding,
+    prizeModalMode,
+    screen,
+    celebrate,
+  ]);
 
   function adjust(delta: number) {
-    setBankroll((b) => Math.max(0, Math.round((b + delta) * 10) / 10));
+    setBankroll((b) => {
+      const next = Math.max(0, Math.round((b + delta) * 10) / 10);
+      bankrollRef.current = next;
+      return next;
+    });
   }
 
   function record(net: number): PlayRecorded {
     const rec = recordPlay(rebateRef.current, net);
     setRebateTick((t) => t + 1);
+
+    // Track hands played & trigger milestone / periodic BCC prize teases
+    const curProf = profileRef.current;
+    const nextHands = curProf.handsPlayed + 1;
+    const curBank = bankrollRef.current;
+    const span = Math.max(1, curProf.goalCredits - START_BANKROLL);
+    const pct = Math.max(0, Math.min(100, Math.floor(((curBank - START_BANKROLL) / span) * 100)));
+
+    let firedMilestone = 0;
+    if (curProf.rewardsClaimed < TOTAL_REWARDS) {
+      for (const m of [25, 50, 75, 90]) {
+        if (pct >= m && curProf.lastMilestonePct < m) {
+          firedMilestone = m;
+        }
+      }
+    }
+
+    if (firedMilestone > 0) {
+      setProfile((p) => ({
+        ...p,
+        handsPlayed: nextHands,
+        lastMilestonePct: Math.max(p.lastMilestonePct, firedMilestone),
+      }));
+      sfx.tease();
+      showTease(
+        buildTeaseAnnouncement(
+          curProf.screenName,
+          curBank,
+          curProf.goalCredits,
+          curProf.rewardsClaimed,
+          firedMilestone,
+        ),
+      );
+    } else {
+      setProfile((p) => ({ ...p, handsPlayed: nextHands }));
+      if (nextHands > 0 && nextHands % 10 === 0 && curBank < curProf.goalCredits) {
+        sfx.tease();
+        showTease(
+          buildTeaseAnnouncement(
+            curProf.screenName,
+            curBank,
+            curProf.goalCredits,
+            curProf.rewardsClaimed,
+          ),
+        );
+      }
+    }
+
     return rec;
   }
 
   function updateSettings(patch: Partial<Settings>) {
-    setSettings((s) => {
-      const next = { ...s, ...patch };
-      if (patch.sound !== undefined) setMuted(!next.sound);
-      return next;
-    });
-    sfx.click();
+    setSettings((s) => ({ ...s, ...patch }));
   }
 
-  // The hotkey legend runs on a capture-phase window listener so it wins over
-  // the per-machine hooks: ? toggles it anywhere; while it is open every other
-  // keydown is swallowed (Esc closes it).
+  function updateScreenName(nextName: string) {
+    const clean = nextName.trim().slice(0, 20);
+    if (!clean) return;
+    setProfile((p) => ({ ...p, screenName: clean, onboarded: true }));
+  }
+
+  function handleOnboardingComplete(screenName: string) {
+    setProfile((p) => ({ ...p, screenName, onboarded: true }));
+    setShowOnboarding(false);
+    if (inviteRoom) {
+      setScreen('tournament');
+    } else {
+      celebrate('medium', `WELCOME, ${screenName.toUpperCase()}!`, `${fmt(bankroll)} CR`);
+    }
+  }
+
+  function handlePrizeRedeem(themeId: ThemeId, equipNow: boolean, _viaResort: boolean) {
+    // Either choice costs accumulated credits and returns the player to START_BANKROLL (500 CR),
+    // resets the goal to the original GOAL_CREDITS, and unlocks the chosen theme!
+    setBankroll(START_BANKROLL);
+    bankrollRef.current = START_BANKROLL;
+    snoozedRewardRef.current = -1;
+    setProfile((p) => {
+      const unlocked = p.unlockedThemes.includes(themeId)
+        ? p.unlockedThemes
+        : [...p.unlockedThemes, themeId];
+      return {
+        ...p,
+        rewardsClaimed: Math.min(TOTAL_REWARDS, p.rewardsClaimed + 1),
+        goalCredits: GOAL_CREDITS,
+        unlockedThemes: unlocked,
+        lastMilestonePct: 0,
+      };
+    });
+    if (equipNow) {
+      setSettings((s) => ({ ...s, theme: themeId }));
+    }
+    celebrate('mega', 'NEW THEME UNLOCKED!', 'GOAL RESET · NEXT PRIZE EVEN HUGER!');
+  }
+
+  function handleFinishFamilyFinale() {
+    setProfile((p) => ({ ...p, familyFinaleSeen: true }));
+    setPrizeModalMode(null);
+    celebrate('mega', 'BENEVOLENCE FAMILY™ MEMBER', 'ALL 7 THEMES UNLOCKED!');
+  }
+
+  const handleTournamentPayout = useCallback(
+    (matchKey: string, amount: number, outcome: 'win' | 'lose' | 'draw') => {
+      if (amount <= 0) return;
+      if (profileRef.current.claimedTournaments.includes(matchKey)) return;
+      setProfile((p) => ({
+        ...p,
+        claimedTournaments: [...p.claimedTournaments, matchKey].slice(-50),
+      }));
+      adjust(amount);
+      if (outcome === 'win') {
+        sfx.bigWin();
+        celebrate('big', 'TOURNAMENT CHAMPION PRIZE!', `+${fmt(amount)} CR`);
+      } else if (outcome === 'draw') {
+        sfx.mediumWin();
+        celebrate('medium', 'TOURNAMENT DRAW PRIZE!', `+${fmt(amount)} CR`);
+      } else {
+        sfx.win();
+        celebrate('medium', 'RUNNER-UP BENEVOLENCE PAYOUT!', `+${fmt(amount)} CR`);
+      }
+    },
+    [celebrate],
+  );
+
+  // Capture-phase modal/hotkey guard: while any modal is open, swallow machine hotkeys
+  const anyModalOpen = showLegend || showSettings || showOnboarding || prizeModalMode !== null;
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -93,30 +320,42 @@ export default function App() {
       ) {
         return;
       }
-      if (e.key === '?') {
+      if (e.key === '?' && !showOnboarding && prizeModalMode === null) {
         e.preventDefault();
         e.stopPropagation();
         sfx.click();
         setShowLegend((v) => !v);
         return;
       }
-      if (showLegend) {
+      if (anyModalOpen) {
         e.preventDefault();
         e.stopPropagation();
         if (e.key === 'Escape') {
-          sfx.click();
-          setShowLegend(false);
+          if (showLegend) {
+            sfx.click();
+            setShowLegend(false);
+          } else if (showSettings) {
+            sfx.click();
+            setShowSettings(false);
+          }
         }
       }
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [showLegend]);
+  }, [anyModalOpen, showLegend, showSettings, showOnboarding, prizeModalMode]);
+
+  const tier = getSelfWorthTier(bankroll, profile.goalCredits, profile.rewardsClaimed);
+  const hype = getPrizeHype(profile.rewardsClaimed);
+  const allWon = profile.rewardsClaimed >= TOTAL_REWARDS;
+  const readyToClaim = !allWon && bankroll >= profile.goalCredits;
 
   const machineProps = {
     bankroll,
+    screenName: profile.screenName,
     adjust,
     recordPlay: record,
+    celebrate,
     rebate: rebateRef.current,
     settings,
     onExit: () => {
@@ -128,92 +367,110 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-bar">
+        <div className="app-brand">
+          <span className="app-brand-crown" aria-hidden="true">
+            👑
+          </span>
+          <span className="app-brand-name">BCC</span>
+        </div>
+
+        {profile.screenName && (
+          <div className="app-worth-pill" title={`${tier.label} — ${tier.subtitle}`}>
+            <span className="app-worth-badge">{tier.badge}</span>
+            <span className="app-worth-name">{profile.screenName}</span>
+            <span className="app-worth-tier">{tier.label}</span>
+          </div>
+        )}
+
         {screen !== 'floor' && screen !== 'tournament' && (
-          <>
-            <RebateMeter rebate={rebateRef.current} />
-            <div className="app-bankroll">{fmt(bankroll)} CR</div>
-          </>
+          <RebateMeter rebate={rebateRef.current} />
         )}
-        {screen === 'floor' && <div className="machine-name">THE FLOOR</div>}
-        <button
-          className="btn btn-ghost"
-          title="Hotkeys (?)"
-          onClick={() => {
-            sfx.click();
-            setShowLegend(true);
-          }}
-        >
-          ⌨
-        </button>
-        <button
-          className="btn btn-ghost"
-          style={{ marginLeft: 'auto' }}
-          onClick={() => setShowSettings((v) => !v)}
-        >
-          ⚙
-        </button>
-        {showSettings && (
-          <div className="settings-pop">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={settings.sound}
-                  onChange={(e) => updateSettings({ sound: e.target.checked })}
+
+        <div className="app-bar-right">
+          {readyToClaim ? (
+            <button
+              className="btn btn-primary btn-small header-claim-btn"
+              onClick={() => {
+                sfx.megaWin();
+                setPrizeModalMode('redeem');
+              }}
+            >
+              🎁 CLAIM {hype.shortLabel}!
+            </button>
+          ) : !allWon ? (
+            <div
+              className="header-goal-chip"
+              title={`Goal: ${fmt(profile.goalCredits)} CR for ${hype.headline}`}
+            >
+              <div className="header-goal-top">
+                <span>🎯 GOAL</span>
+                <b>
+                  {fmt(bankroll)} / {fmt(profile.goalCredits)}
+                </b>
+              </div>
+              <div className="header-goal-track">
+                <div
+                  className="header-goal-fill"
+                  style={{ width: `${Math.round(tier.progress * 100)}%` }}
                 />
-                sound
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={settings.turbo}
-                  onChange={(e) => updateSettings({ turbo: e.target.checked })}
-                />
-                turbo pacing
-              </label>
-              <label title="Easter egg">
-                <input
-                  type="checkbox"
-                  checked={settings.advisor}
-                  onChange={(e) => updateSettings({ advisor: e.target.checked })}
-                />
-                strategy advisor ★
-              </label>
-              <label title="Easter egg">
-                <input
-                  type="checkbox"
-                  checked={settings.countMirror}
-                  onChange={(e) => updateSettings({ countMirror: e.target.checked })}
-                />
-                Hi-Lo count mirror
-              </label>
-              <button
-                className="btn btn-ghost btn-small"
-                onClick={() => {
-                  const fresh = makeRebateState();
-                  rebateRef.current = fresh;
-                  setRebateTick((t) => t + 1);
-                  sfx.click();
-                }}
-              >
-                reset rebate meter
-              </button>
-              <button
-                className="btn btn-ghost btn-small"
-                onClick={() => {
-                  setBankroll(START_BANKROLL);
-                  sfx.win();
-                }}
-              >
-                refill to {START_BANKROLL}
-              </button>
+              </div>
             </div>
-        )}
+          ) : (
+            <button
+              className="btn btn-ghost btn-small header-family-chip"
+              onClick={() => {
+                sfx.click();
+                setPrizeModalMode('family-finale');
+              }}
+              title="View your Official Benevolence Family Certificate"
+            >
+              👑 FAMILY MEMBER
+            </button>
+          )}
+
+          <div className="app-bankroll" key={Math.floor(bankroll)}>
+            {fmt(bankroll)} CR
+          </div>
+
+          <button
+            className="btn btn-ghost btn-icon"
+            title="Hotkeys (?)"
+            onClick={() => {
+              sfx.click();
+              setShowLegend(true);
+            }}
+          >
+            ⌨
+          </button>
+          <button
+            className="btn btn-ghost btn-icon"
+            title="Settings, Audio & Themes"
+            onClick={() => {
+              sfx.click();
+              setShowSettings((v) => !v);
+            }}
+          >
+            ⚙
+          </button>
+        </div>
       </header>
+
+      {teaseToast && (
+        <div
+          className="bcc-tease-toast"
+          role="status"
+          onClick={() => setTeaseToast(null)}
+          title="Click to dismiss"
+        >
+          {teaseToast}
+        </div>
+      )}
 
       {screen === 'floor' && (
         <Floor
           bankroll={bankroll}
           rebate={rebateRef.current}
+          profile={profile}
           onEnterBlackjack={() => {
             sfx.chip();
             setScreen('blackjack');
@@ -228,7 +485,20 @@ export default function App() {
           }}
           onRefill={() => {
             sfx.win();
-            setBankroll((b) => b + 500);
+            setBankroll(START_BANKROLL);
+            celebrate('small', 'BCC DIGNITY TOP-UP!', `+${fmt(START_BANKROLL)} CR`);
+          }}
+          onOpenPrize={() => {
+            sfx.megaWin();
+            setPrizeModalMode('redeem');
+          }}
+          onOpenCertificate={() => {
+            sfx.click();
+            setPrizeModalMode('family-finale');
+          }}
+          onOpenSettings={() => {
+            sfx.click();
+            setShowSettings(true);
           }}
         />
       )}
@@ -236,7 +506,12 @@ export default function App() {
       {screen === 'videopoker' && <VideoPoker {...machineProps} />}
       {screen === 'tournament' && (
         <Tournament
+          screenName={profile.screenName}
+          onUpdateName={updateScreenName}
+          onTournamentPayout={handleTournamentPayout}
+          celebrate={celebrate}
           initialRoom={inviteRoom ?? undefined}
+          turbo={settings.turbo}
           onExit={() => {
             sfx.click();
             setScreen('floor');
@@ -244,11 +519,76 @@ export default function App() {
         />
       )}
 
+      {showOnboarding && (
+        <OnboardingModal
+          initialName={profile.screenName}
+          isReplay={profile.onboarded}
+          inviteRoom={inviteRoom}
+          onComplete={handleOnboardingComplete}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          screenName={profile.screenName}
+          bankroll={bankroll}
+          unlockedThemes={profile.unlockedThemes}
+          rewardsClaimed={profile.rewardsClaimed}
+          onUpdateSettings={updateSettings}
+          onUpdateName={updateScreenName}
+          onResetRebate={() => {
+            rebateRef.current = makeRebateState();
+            setRebateTick((t) => t + 1);
+            sfx.click();
+          }}
+          onTopUp={() => {
+            if (bankroll < START_BANKROLL) {
+              setBankroll(START_BANKROLL);
+              sfx.win();
+            }
+          }}
+          onShowIntro={() => {
+            setShowSettings(false);
+            setShowOnboarding(true);
+          }}
+          onShowCertificate={() => {
+            setShowSettings(false);
+            setPrizeModalMode('family-finale');
+          }}
+          onClose={() => {
+            sfx.click();
+            setShowSettings(false);
+          }}
+        />
+      )}
+
+      {prizeModalMode && (
+        <PrizeCeremonyModal
+          mode={prizeModalMode}
+          screenName={profile.screenName}
+          bankroll={bankroll}
+          goalCredits={profile.goalCredits}
+          rewardsClaimed={profile.rewardsClaimed}
+          unlockedThemes={profile.unlockedThemes}
+          onRedeem={handlePrizeRedeem}
+          onFinishFinale={handleFinishFamilyFinale}
+          onDismiss={() => {
+            if (prizeModalMode === 'redeem' && bankrollRef.current >= profileRef.current.goalCredits) {
+              snoozedRewardRef.current = profileRef.current.rewardsClaimed;
+            }
+            setPrizeModalMode(null);
+          }}
+        />
+      )}
+
       {showLegend && <HotkeyLegend onClose={() => setShowLegend(false)} />}
 
+      <WinCelebration event={celebration} hideCallout={prizeModalMode !== null || showOnboarding} />
+
       <footer className="app-footer">
-        fictional credits · no real wagering · edge verified by exact combinatorics and
-        1,000,000-hand simulations (see sim/verify.ts)
+        Benevolence Casino Corporation · fictional credits · zero real wagering · genuine +EV math
+        verified by simulation
       </footer>
     </div>
   );

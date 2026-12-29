@@ -45,10 +45,14 @@ export class TournamentClient {
     this.opts = opts;
     this.stopped = false;
     this.retries = 0;
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const room = opts.room ? `?room=${encodeURIComponent(opts.room)}` : '';
-    this.url = `${proto}//${location.host}/ws${room}`;
+    this.url = this.wsUrl(opts.room);
     this.open();
+  }
+
+  private wsUrl(room?: string): string {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const qs = room ? `?room=${encodeURIComponent(room)}` : '';
+    return `${proto}//${location.host}/ws${qs}`;
   }
 
   /** Tear the socket down for good (leaving the room / unmounting). */
@@ -109,12 +113,24 @@ export class TournamentClient {
       } catch {
         return;
       }
+      // Pin the resolved room code (hosts connect without ?room=) so any
+      // subsequent reconnect rejoins the same room instead of minting a new one.
+      if (msg.t === 'welcome' && msg.view?.roomId && this.opts && this.opts.room !== msg.view.roomId) {
+        this.opts = { ...this.opts, room: msg.view.roomId };
+        this.url = this.wsUrl(msg.view.roomId);
+      }
       this.ev.onMsg(msg);
     };
 
-    ws.onclose = () => {
+    ws.onclose = (e: CloseEvent) => {
       if (this.ws === ws) this.ws = null;
       if (this.stopped) return;
+      // Do not retry if the server explicitly replaced or rate-limited this socket.
+      if (e.code === 4000 || e.code === 1008) {
+        this.stopped = true;
+        this.ev.onStatus('closed');
+        return;
+      }
       if (this.retries >= MAX_RETRIES) {
         this.ev.onStatus('closed');
         return;
