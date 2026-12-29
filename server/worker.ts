@@ -7,9 +7,11 @@
  *                      fresh code is generated and forwarded to the DO.
  *   everything else  → static assets (the built SPA, base '/').
  *
- * The solo game on GitHub Pages is untouched; this Worker serves the
- * multiplayer tournament plus its own copy of the SPA so both players are on
- * the same origin as the server.
+ * Production serves the SPA from GitHub Pages at
+ * https://benevolent-casino.lamest.games behind Cloudflare's proxy, and a
+ * Cloudflare Worker Route forwards /ws* on that hostname here so solo and
+ * multiplayer share one origin without calling workers.dev. Static assets
+ * remain bound for local `wrangler dev`.
  */
 import { randomRoomCode } from '../src/net/protocol';
 import { TournamentRoom } from './tournament/room';

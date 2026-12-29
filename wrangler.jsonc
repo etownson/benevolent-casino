@@ -1,16 +1,24 @@
 // Cloudflare Worker + Durable Object for the two-player tournament.
-// The SPA is built separately with `vite build --base=/ --outDir dist-worker`
-// (see package.json "build:worker") and served as static assets; GitHub Pages
-// keeps serving the solo build from dist/ with its /benevolent-casino/ base.
+// Production serves the SPA from GitHub Pages at https://benevolent-casino.lamest.games
+// behind Cloudflare's proxy, while Cloudflare routes /ws* on that hostname to
+// this Worker. Static assets (dist-worker) remain bundled for local `wrangler dev`.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "benevolent-casino",
   "main": "server/worker.ts",
   "compatibility_date": "2026-06-01",
+  "workers_dev": false,
+  "routes": [
+    {
+      "pattern": "benevolent-casino.lamest.games/ws*",
+      "zone_name": "lamest.games"
+    }
+  ],
   "assets": {
     "directory": "./dist-worker",
     "binding": "ASSETS",
-    "not_found_handling": "single-page-application"
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/ws"]
   },
   "durable_objects": {
     "bindings": [

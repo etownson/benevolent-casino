@@ -2,9 +2,9 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 export default defineConfig({
-  // GitHub Pages serves project sites from /<repo-name>/. The Worker build
-  // overrides this with `vite build --base=/` (see "build:worker").
-  base: '/benevolent-casino/',
+  // Served from the root of https://benevolent-casino.lamest.games (GitHub Pages
+  // custom domain) as well as local dev and the Worker asset fallback.
+  base: '/',
   plugins: [react()],
   server: {
     // Tournament backend (wrangler dev, port 8787) — proxied so the client can

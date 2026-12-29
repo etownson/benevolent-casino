@@ -39,8 +39,8 @@ export default function Floor({
   onOpenCertificate: () => void;
   onOpenSettings: () => void;
 }) {
-  // The tournament needs the Worker's /ws endpoint; GitHub Pages has none,
-  // so the cabinet only appears where a server can actually answer.
+  // The tournament needs the Worker's /ws endpoint (routed by Cloudflare on
+  // benevolent-casino.lamest.games and proxied locally); raw *.github.io has none.
   const canTournament = !location.hostname.endsWith('github.io');
   const [marqueeIdx, setMarqueeIdx] = useState(0);
 
