@@ -36,6 +36,7 @@ import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
 import { WinTier } from './WinCelebration';
 import useHotkeys from './useHotkeys';
+import { duckMusic } from './music';
 import { fmt } from './persist';
 import { sfx } from './sfx';
 
@@ -276,28 +277,27 @@ export default function Tournament({
     if (view.phase === 'playing' && !prev.endsWith(':playing')) sfx.deal();
     if (view.phase === 'settling' && view.job && prev.endsWith(':playing')) {
       const myHand = view.job.hands[view.you];
-      const net = yourNet(view);
-      if (myHand.result === 'royalFlush') {
-        sfx.megaWin();
-        celebrateRef.current('mega', 'ROYAL FLUSH!!', `+${fmt(myHand.payout ?? 0)} CR`);
-      } else if (
-        myHand.result === 'straightFlush' ||
-        myHand.result === 'fourKind' ||
-        myHand.result === 'fullHouse'
-      ) {
-        sfx.bigWin();
-        celebrateRef.current('big', HAND_LABEL[myHand.result].toUpperCase(), `+${fmt(myHand.payout ?? 0)} CR`);
-      } else if (
-        myHand.result === 'flush' ||
-        myHand.result === 'straight' ||
-        myHand.result === 'threeKind'
-      ) {
-        sfx.mediumWin();
-        celebrateRef.current('medium', HAND_LABEL[myHand.result].toUpperCase(), `+${fmt(myHand.payout ?? 0)} CR`);
-      } else if (net > 0) {
-        sfx.win();
-      } else if (net === 0) {
-        sfx.push();
+      const rank = myHand.result;
+      if (rank && rank !== 'highCard') {
+        const winMeta = sfx.videoPokerWin(rank);
+        if (winMeta && winMeta.duckMs > 0) {
+          duckMusic(winMeta.duckMs);
+        }
+        if (rank === 'royalFlush') {
+          celebrateRef.current('mega', 'ROYAL FLUSH!!', `+${fmt(myHand.payout ?? 0)} CR`);
+        } else if (
+          rank === 'straightFlush' ||
+          rank === 'fourKind' ||
+          rank === 'fullHouse'
+        ) {
+          celebrateRef.current('big', HAND_LABEL[rank].toUpperCase(), `+${fmt(myHand.payout ?? 0)} CR`);
+        } else if (
+          rank === 'flush' ||
+          rank === 'straight' ||
+          rank === 'threeKind'
+        ) {
+          celebrateRef.current('medium', HAND_LABEL[rank].toUpperCase(), `+${fmt(myHand.payout ?? 0)} CR`);
+        }
       } else {
         sfx.lose();
       }

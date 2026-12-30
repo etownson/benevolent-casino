@@ -23,6 +23,7 @@ import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
 import useHotkeys from './useHotkeys';
+import { duckMusic } from './music';
 import { sfx } from './sfx';
 import { fmt } from './persist';
 
@@ -128,26 +129,28 @@ export default function VideoPoker({
       setTimeout(() => setFlash(null), 3500);
     }
 
-    if (result.hand === 'royalFlush') {
-      sfx.megaWin();
-      celebrate('mega', 'ROYAL FLUSH!!', `+${fmt(payoutCredits)} CR`);
-    } else if (
-      result.hand === 'straightFlush' ||
-      result.hand === 'fourKind' ||
-      result.hand === 'fullHouse'
-    ) {
-      sfx.bigWin();
-      celebrate('big', HAND_TITLE[result.hand], `+${fmt(payoutCredits)} CR`);
-    } else if (
-      result.hand === 'flush' ||
-      result.hand === 'straight' ||
-      result.hand === 'threeKind'
-    ) {
-      sfx.mediumWin();
-      celebrate('medium', HAND_TITLE[result.hand], `+${fmt(payoutCredits)} CR`);
-    } else if (result.payout > 0) {
-      sfx.win();
-      celebrate('small', HAND_TITLE[result.hand], `+${fmt(payoutCredits)} CR`);
+    if (result.hand !== 'highCard') {
+      const winMeta = sfx.videoPokerWin(result.hand);
+      if (winMeta && winMeta.duckMs > 0) {
+        duckMusic(winMeta.duckMs);
+      }
+      if (result.hand === 'royalFlush') {
+        celebrate('mega', 'ROYAL FLUSH!!', `+${fmt(payoutCredits)} CR`);
+      } else if (
+        result.hand === 'straightFlush' ||
+        result.hand === 'fourKind' ||
+        result.hand === 'fullHouse'
+      ) {
+        celebrate('big', HAND_TITLE[result.hand], `+${fmt(payoutCredits)} CR`);
+      } else if (
+        result.hand === 'flush' ||
+        result.hand === 'straight' ||
+        result.hand === 'threeKind'
+      ) {
+        celebrate('medium', HAND_TITLE[result.hand], `+${fmt(payoutCredits)} CR`);
+      } else {
+        celebrate('small', HAND_TITLE[result.hand], `+${fmt(payoutCredits)} CR`);
+      }
     } else {
       sfx.lose();
     }

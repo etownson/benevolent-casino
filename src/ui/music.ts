@@ -22,6 +22,7 @@ let currentStep = 0; // 128 eighth-note steps = 16 bars of 4/4
 let running = false;
 let userUnlocked = false;
 let duckTimer: number | null = null;
+let duckUntilMs = 0;
 
 const BPM = 120;
 const EIGHTH = 60 / BPM / 2; // 0.25s per eighth-note grid slot
@@ -322,10 +323,14 @@ export function duckMusic(durationMs = 1500): void {
   if (!duckGain) return;
   const c = getAudioContext();
   if (!c) return;
+  const targetUntil = Date.now() + durationMs;
+  if (duckTimer !== null && targetUntil <= duckUntilMs) return;
+  duckUntilMs = targetUntil;
   duckGain.gain.setTargetAtTime(0.28, c.currentTime, 0.05);
   if (duckTimer !== null) window.clearTimeout(duckTimer);
   duckTimer = window.setTimeout(() => {
     duckTimer = null;
+    duckUntilMs = 0;
     if (duckGain) {
       const ac = getAudioContext();
       if (ac) duckGain.gain.setTargetAtTime(1, ac.currentTime, 0.25);

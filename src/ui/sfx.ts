@@ -1,10 +1,20 @@
 /**
  * Synthesized machine audio — Web Audio only, no asset files.
- * Layered synth recipes with master SFX volume control and tiered win candy
- * (small win, medium win, big jackpot fanfare, mega royal/prize fanfare).
+ * Layered synth recipes with master SFX volume control, soft limiting,
+ * generic tiered win candy, and 9-step escalating Video Poker paytable rewards.
  */
+import { HandRank } from '../core/videopoker/types';
+import {
+  isPayingHandRank,
+  scheduleCoinClang,
+  scheduleVideoPokerWin,
+  VideoPokerWinMeta,
+} from './vpSfx';
+
 let ctx: AudioContext | null = null;
+let sfxInput: AudioNode | null = null;
 let sfxGain: GainNode | null = null;
+let activeVpWinGain: GainNode | null = null;
 let sfxVolume = 0.75;
 let noiseBuf: AudioBuffer | null = null;
 
@@ -39,16 +49,28 @@ export function setMuted(m: boolean): void {
   setSfxVolume(m ? 0 : sfxVolume > 0 ? sfxVolume : 0.75);
 }
 
-function bus(): { c: AudioContext; out: GainNode } | null {
+function bus(): { c: AudioContext; out: AudioNode } | null {
   if (sfxVolume <= 0.001) return null;
   const c = getAudioContext();
   if (!c) return null;
-  if (!sfxGain) {
+  if (!sfxGain || !sfxInput) {
     sfxGain = c.createGain();
     sfxGain.gain.value = sfxVolume;
     sfxGain.connect(c.destination);
+    if (typeof c.createDynamicsCompressor === 'function') {
+      const comp = c.createDynamicsCompressor();
+      comp.threshold.value = -9;
+      comp.knee.value = 14;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.12;
+      comp.connect(sfxGain);
+      sfxInput = comp;
+    } else {
+      sfxInput = sfxGain;
+    }
   }
-  return { c, out: sfxGain };
+  return { c, out: sfxInput };
 }
 
 function noise(c: AudioContext): AudioBuffer {
@@ -263,6 +285,44 @@ export const sfx = {
       coinClink(b.c, b.out, t + 0.2 + i * 0.075, 0.9 + (i % 5) * 0.07, 0.075);
     }
     swish(b.c, b.out, t + 1.0, 0.5, 0.06, 4800, 0.6);
+  },
+
+  /** Metallic coin drop clang (single coin landing in metal payout tray). */
+  coinClang(): void {
+    const b = bus();
+    if (!b) return;
+    scheduleCoinClang(b.c, b.out, b.c.currentTime, { bounce: true });
+  },
+
+  /**
+   * Escalating 9-step Video Poker win reward — every paytable rung from
+   * Jacks or Better through Royal Flush plays a distinctly bigger musical
+   * reward layered with metallic coin-drop clangs.
+   */
+  videoPokerWin(rank: HandRank): VideoPokerWinMeta | null {
+    if (!isPayingHandRank(rank)) return null;
+    const b = bus();
+    if (!b) return null;
+    const t = b.c.currentTime;
+
+    // Smoothly fade any still-ringing prior Video Poker win so rapid hands never clash.
+    if (activeVpWinGain) {
+      const prev = activeVpWinGain;
+      try {
+        prev.gain.cancelScheduledValues(t);
+        prev.gain.setValueAtTime(Math.max(0.0001, prev.gain.value), t);
+        prev.gain.exponentialRampToValueAtTime(0.0001, t + 0.045);
+      } catch {
+        // Ignore if context state prevents scheduling.
+      }
+    }
+
+    const winBus = b.c.createGain();
+    winBus.gain.setValueAtTime(1, t);
+    winBus.connect(b.out);
+    activeVpWinGain = winBus;
+
+    return scheduleVideoPokerWin(b.c, winBus, rank, t);
   },
 
   /** Gentle, comedic, non-punishing miss. */
