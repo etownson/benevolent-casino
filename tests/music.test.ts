@@ -1,10 +1,11 @@
 /**
- * Ambient casino music player tests (src/ui/music.ts).
+ * Ambient casino music playlist tests (src/ui/music.ts).
  *
- * Verifies perceptual volume scaling, Web Audio MediaElementAudioSourceNode
- * routing, smooth mute/unmute, longest-window win ducking, autoplay rejection
- * recovery, pending-play pause race protection, tab-visibility pause/resume,
- * and direct HTMLAudioElement.volume fallback.
+ * Verifies perceptual volume scaling, 3-track rotating playlist on a single
+ * unlocked HTMLAudioElement, Web Audio MediaElementAudioSourceNode routing,
+ * smooth mute/unmute, longest-window win ducking, manual track switching,
+ * autoplay rejection recovery, pending-play pause race protection,
+ * tab-visibility pause/resume, and direct HTMLAudioElement.volume fallback.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as sfxMod from '../src/ui/sfx';
@@ -12,11 +13,17 @@ import {
   _resetMusicForTests,
   attachMusicLifecycle,
   duckMusic,
+  getCurrentMusicTrack,
   getMusicVolume,
+  MUSIC_TRACKS,
   musicVolumeToGain,
+  nextMusicTrack,
+  prevMusicTrack,
+  selectMusicTrack,
   setMusicVolume,
   startMusic,
   stopMusic,
+  subscribeMusicTrack,
 } from '../src/ui/music';
 
 interface ParamCall {
@@ -56,13 +63,29 @@ class MockAudio {
   loop = false;
   preload = '';
   volume = 1;
+  currentTime = 0;
   paused = true;
   playCount = 0;
   pauseCount = 0;
+  private listeners = new Map<string, Set<() => void>>();
 
   constructor(src = '') {
     this.src = src;
     MockAudio.instances.push(this);
+  }
+
+  addEventListener(type: string, fn: () => void): void {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(fn);
+  }
+
+  removeEventListener(type: string, fn: () => void): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  emit(type: string): void {
+    if (type === 'ended') this.paused = true;
+    for (const fn of this.listeners.get(type) ?? []) fn();
   }
 
   play(): Promise<void> {
@@ -171,7 +194,7 @@ function installDomStubs() {
   };
 }
 
-describe('ambient casino music player', () => {
+describe('ambient casino music playlist', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     MockAudio.instances = [];
@@ -187,7 +210,10 @@ describe('ambient casino music player', () => {
     vi.useRealTimers();
   });
 
-  it('calibrates perceptual gain monotonically with sensible bounds', () => {
+  it('registers all 3 distinct lounge tracks and calibrates gain monotonically', () => {
+    expect(MUSIC_TRACKS).toHaveLength(3);
+    expect(MUSIC_TRACKS.map((t) => t.id)).toEqual(['casino1', 'casino2', 'casino3']);
+
     expect(musicVolumeToGain(0)).toBe(0);
     expect(musicVolumeToGain(-0.5)).toBe(0);
     expect(musicVolumeToGain(0.0005)).toBe(0);
@@ -199,7 +225,7 @@ describe('ambient casino music player', () => {
 
     expect(gLow).toBeGreaterThan(0);
     expect(gDefault).toBeGreaterThan(gLow);
-    expect(gDefault).toBeCloseTo(0.204, 2); // ~-13.8 dB against -14.2 LUFS master
+    expect(gDefault).toBeCloseTo(0.204, 2); // ~-13.8 dB against -14.2 LUFS masters
     expect(gHigh).toBeGreaterThan(gDefault);
     expect(gMax).toBeCloseTo(0.65, 5);
     expect(musicVolumeToGain(5)).toBe(gMax);
@@ -214,9 +240,11 @@ describe('ambient casino music player', () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  it('streams casino1.mp3 in a loop through Web Audio, handles mute/unmute and ducking', async () => {
+  it('rotates through all 3 tracks on a single Audio element and notifies listeners', async () => {
     const mockAc = makeMockAudioContext();
     vi.spyOn(sfxMod, 'getAudioContext').mockReturnValue(mockAc.ctx);
+    const seen: string[] = [];
+    const unsub = subscribeMusicTrack((track) => seen.push(track.id));
 
     startMusic();
     await Promise.resolve();
@@ -224,44 +252,118 @@ describe('ambient casino music player', () => {
     expect(MockAudio.instances).toHaveLength(1);
     const el = MockAudio.instances[0];
     expect(el.src).toContain('casino1.mp3');
-    expect(el.loop).toBe(true);
+    expect(el.loop).toBe(false);
     expect(el.preload).toBe('auto');
     expect(el.volume).toBe(1);
     expect(el.paused).toBe(false);
     expect(mockAc.getMediaSourceCalls()).toBe(1);
 
-    const [duckNode, musicNode] = mockAc.getGains();
-    expect(musicNode.gain.value).toBeCloseTo(musicVolumeToGain(0.45), 5);
-    expect(duckNode.gain.value).toBe(1);
+    // Track 1 ends -> waits brief parlor breath -> plays Track 2 on same element
+    el.emit('ended');
+    expect(getCurrentMusicTrack().track.id).toBe('casino2');
+    expect(seen).toEqual(['casino2']);
+    expect(el.paused).toBe(true); // breathing gap before Track 2 starts
 
-    // Adjust volume while playing
+    vi.advanceTimersByTime(650);
+    await Promise.resolve();
+    expect(el.src).toContain('casino2.mp3');
+    expect(el.paused).toBe(false);
+
+    // Track 2 ends -> Track 3
+    el.emit('ended');
+    vi.advanceTimersByTime(650);
+    await Promise.resolve();
+    expect(el.src).toContain('casino3.mp3');
+    expect(getCurrentMusicTrack().index).toBe(2);
+
+    // Track 3 ends -> wraps back to Track 1
+    el.emit('ended');
+    vi.advanceTimersByTime(650);
+    await Promise.resolve();
+    expect(el.src).toContain('casino1.mp3');
+    expect(getCurrentMusicTrack().index).toBe(0);
+
+    expect(MockAudio.instances).toHaveLength(1);
+    expect(mockAc.getMediaSourceCalls()).toBe(1);
+    expect(seen).toEqual(['casino2', 'casino3', 'casino1']);
+    unsub();
+  });
+
+  it('supports manual next/prev/select track switching with click-free fade and mute respect', async () => {
+    const mockAc = makeMockAudioContext();
+    vi.spyOn(sfxMod, 'getAudioContext').mockReturnValue(mockAc.ctx);
+
+    startMusic();
+    await Promise.resolve();
+    const el = MockAudio.instances[0];
+    const [, musicNode] = mockAc.getGains();
+
+    // Manual skip fades out then loads Track 2
+    nextMusicTrack();
+    expect(getCurrentMusicTrack().track.id).toBe('casino2');
+    expect(musicNode.gain.value).toBe(0);
+    vi.advanceTimersByTime(75);
+    await Promise.resolve();
+    expect(el.src).toContain('casino2.mp3');
+    expect(el.paused).toBe(false);
+    expect(musicNode.gain.value).toBeCloseTo(musicVolumeToGain(0.45), 5);
+
+    // Rapid double-skip cancels intermediate swap and lands cleanly on Track 1 (wrap)
+    nextMusicTrack(); // -> casino3
+    nextMusicTrack(); // -> casino1
+    vi.advanceTimersByTime(75);
+    await Promise.resolve();
+    expect(el.src).toContain('casino1.mp3');
+    expect(getCurrentMusicTrack().track.id).toBe('casino1');
+
+    // prevMusicTrack wraps backward to casino3
+    prevMusicTrack();
+    vi.advanceTimersByTime(75);
+    await Promise.resolve();
+    expect(el.src).toContain('casino3.mp3');
+
+    // While muted, selecting a track updates the active track without unmuting
+    setMusicVolume(0);
+    vi.advanceTimersByTime(100);
+    expect(el.paused).toBe(true);
+
+    selectMusicTrack(1);
+    vi.advanceTimersByTime(100);
+    expect(getCurrentMusicTrack().track.id).toBe('casino2');
+    expect(el.paused).toBe(true);
+
+    // Unmuting loads and plays the newly selected track
+    setMusicVolume(0.5);
+    await Promise.resolve();
+    expect(el.src).toContain('casino2.mp3');
+    expect(el.paused).toBe(false);
+  });
+
+  it('handles volume changes, longest-window ducking, and mute/unmute', async () => {
+    const mockAc = makeMockAudioContext();
+    vi.spyOn(sfxMod, 'getAudioContext').mockReturnValue(mockAc.ctx);
+
+    startMusic();
+    await Promise.resolve();
+    const el = MockAudio.instances[0];
+    const [duckNode, musicNode] = mockAc.getGains();
+
     setMusicVolume(0.8);
     expect(musicNode.gain.value).toBeCloseTo(musicVolumeToGain(0.8), 5);
 
-    // Duck for a big win; a shorter concurrent duck must not cut the longer one short
     duckMusic(2000);
     expect(duckNode.gain.value).toBeCloseTo(0.28, 5);
     vi.advanceTimersByTime(500);
-    duckMusic(500); // ends at +1000ms < +2000ms, should be ignored
+    duckMusic(500); // ends earlier than active duck -> ignored
     vi.advanceTimersByTime(1000);
     expect(duckNode.gain.value).toBeCloseTo(0.28, 5);
     vi.advanceTimersByTime(500);
     expect(duckNode.gain.value).toBe(1);
 
-    // Muting fades smoothly to 0 and pauses after PAUSE_FADE_MS
     setMusicVolume(0);
     expect(musicNode.gain.value).toBe(0);
-    expect(el.paused).toBe(false);
     vi.advanceTimersByTime(100);
     expect(el.paused).toBe(true);
-
-    // Raising volume resumes cleanly without creating a second Audio element
-    setMusicVolume(0.5);
-    await Promise.resolve();
-    expect(MockAudio.instances).toHaveLength(1);
-    expect(mockAc.getMediaSourceCalls()).toBe(1);
-    expect(el.paused).toBe(false);
-    expect(musicNode.gain.value).toBeCloseTo(musicVolumeToGain(0.5), 5);
   });
 
   it('recovers cleanly when autoplay is blocked on the first gesture', async () => {
@@ -276,7 +378,6 @@ describe('ambient casino music player', () => {
     const el = MockAudio.instances[0];
     expect(el.paused).toBe(true);
 
-    // Next user gesture retries and succeeds
     startMusic();
     await Promise.resolve();
     expect(el.paused).toBe(false);
@@ -297,7 +398,6 @@ describe('ambient casino music player', () => {
     const el = MockAudio.instances[0];
     stopMusic();
     vi.advanceTimersByTime(150);
-    // Must not have called pause() before play() resolved
     expect(el.pauseCount).toBe(0);
 
     resolvePlay();
@@ -307,7 +407,7 @@ describe('ambient casino music player', () => {
     expect(el.pauseCount).toBe(1);
   });
 
-  it('unlocks via lifecycle events, pauses on tab hide, resumes on show, and cleans up', async () => {
+  it('unlocks via lifecycle events, pauses on tab hide (including mid-gap), resumes on show, and cleans up', async () => {
     const dom = installDomStubs();
     const mockAc = makeMockAudioContext();
     vi.spyOn(sfxMod, 'getAudioContext').mockReturnValue(mockAc.ctx);
@@ -320,7 +420,7 @@ describe('ambient casino music player', () => {
     const el = MockAudio.instances[0];
     expect(el.paused).toBe(false);
 
-    // Hide tab -> fades out and pauses
+    // Hide tab while playing -> fades out and pauses
     dom.setHidden(true);
     vi.advanceTimersByTime(100);
     expect(el.paused).toBe(true);
@@ -330,7 +430,18 @@ describe('ambient casino music player', () => {
     await Promise.resolve();
     expect(el.paused).toBe(false);
 
-    // Teardown removes all listeners and stops immediately
+    // Hide tab during inter-track breathing gap -> next track waits until tab is visible again
+    el.emit('ended');
+    expect(getCurrentMusicTrack().track.id).toBe('casino2');
+    dom.setHidden(true);
+    vi.advanceTimersByTime(1000);
+    expect(el.paused).toBe(true);
+
+    dom.setHidden(false);
+    await Promise.resolve();
+    expect(el.src).toContain('casino2.mp3');
+    expect(el.paused).toBe(false);
+
     detach();
     expect(dom.listenerCounts()).toEqual({ win: 0, doc: 0 });
     expect(el.paused).toBe(true);

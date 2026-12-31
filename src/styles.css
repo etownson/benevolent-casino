@@ -3645,6 +3645,51 @@ body {
   cursor: pointer;
 }
 
+.music-playlist-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.music-playlist-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.music-playlist-kicker {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  color: var(--brass);
+  opacity: 0.9;
+}
+
+.music-playlist-title {
+  font-size: 12.5px;
+  color: var(--cream);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.music-playlist-sub {
+  opacity: 0.68;
+  font-weight: 500;
+}
+
+.music-playlist-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .theme-grid,
 .prize-theme-grid {
   display: grid;

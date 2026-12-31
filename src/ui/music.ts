@@ -1,21 +1,58 @@
 /**
- * Ambient casino lounge soundtrack player — streams src/assets/casino1.mp3
- * through the shared Web Audio graph for click-free fade-in/out, perceptual
- * volume scaling, win-fanfare ducking, and tab-visibility pause/resume.
+ * Ambient casino lounge soundtrack player — streams a rotating 3-track playlist
+ * (casino1, casino2, casino3) through the shared Web Audio graph for click-free
+ * fade-in/out, perceptual volume scaling, win-fanfare ducking, smooth track
+ * rotation, and tab-visibility pause/resume.
  *
- * Falls back cleanly to direct HTMLAudioElement volume control if the browser
- * cannot attach a MediaElementAudioSourceNode.
+ * Reuses a single HTMLAudioElement across track transitions so playback remains
+ * unlocked on Safari/iOS and the MediaElementAudioSourceNode stays wired cleanly.
+ * Falls back to direct HTMLAudioElement.volume if Web Audio attachment fails.
  */
 import casino1Url from '../assets/casino1.mp3';
+import casino2Url from '../assets/casino2.mp3';
+import casino3Url from '../assets/casino3.mp3';
 import { getAudioContext } from './sfx';
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  subtitle: string;
+  url: string;
+}
+
+export const MUSIC_TRACKS: readonly MusicTrack[] = [
+  {
+    id: 'casino1',
+    title: 'Velvet Sanctuary',
+    subtitle: 'Nocturnal felt piano & warm Rhodes',
+    url: casino1Url,
+  },
+  {
+    id: 'casino2',
+    title: 'Grand Terrace Bossa',
+    subtitle: 'Nylon-string guitar & resort strings',
+    url: casino2Url,
+  },
+  {
+    id: 'casino3',
+    title: 'Midnight Velvet Groove',
+    subtitle: 'Hollow-body jazz guitar & upright bass',
+    url: casino3Url,
+  },
+] as const;
 
 const DEFAULT_MUSIC_VOLUME = 0.45;
 const DUCK_LEVEL = 0.28;
-const MAX_MUSIC_GAIN = 0.65; // -3.7 dB ceiling against the -14.2 LUFS master
+const MAX_MUSIC_GAIN = 0.65; // -3.7 dB ceiling against the -14.2 LUFS masters
 const VOLUME_CURVE_EXPONENT = 1.45;
 const PAUSE_FADE_MS = 95;
+const SWITCH_FADE_MS = 75;
+const INTER_TRACK_GAP_MS = 650;
 
 let musicVolume = DEFAULT_MUSIC_VOLUME;
+let currentTrackIdx = 0;
+let loadedTrackIdx = -1;
+
 let audioEl: HTMLAudioElement | null = null;
 let mediaSource: MediaElementAudioSourceNode | null = null;
 let mediaSourceFailed = false;
@@ -25,13 +62,31 @@ let duckGain: GainNode | null = null;
 let userUnlocked = false;
 let wantPlaying = false;
 let playPending = false;
+let playGen = 0;
 let duckLevel = 1;
 let duckTimer: ReturnType<typeof setTimeout> | null = null;
 let duckUntilMs = 0;
 let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+let gapTimer: ReturnType<typeof setTimeout> | null = null;
+let switchTimer: ReturnType<typeof setTimeout> | null = null;
+
+type TrackListener = (track: MusicTrack, index: number) => void;
+const trackListeners = new Set<TrackListener>();
 
 function isDocHidden(): boolean {
   return typeof document !== 'undefined' && Boolean(document.hidden);
+}
+
+function normalizeTrackIndex(idx: number): number {
+  const n = MUSIC_TRACKS.length;
+  return ((Math.floor(idx) % n) + n) % n;
+}
+
+function notifyTrackListeners(): void {
+  const track = MUSIC_TRACKS[currentTrackIdx];
+  for (const fn of trackListeners) {
+    fn(track, currentTrackIdx);
+  }
 }
 
 /**
@@ -45,12 +100,59 @@ export function musicVolumeToGain(vol: number): number {
   return Math.pow(clamped, VOLUME_CURVE_EXPONENT) * MAX_MUSIC_GAIN;
 }
 
+function clearPlaybackTimers(): void {
+  if (pauseTimer !== null) {
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
+  }
+  if (gapTimer !== null) {
+    clearTimeout(gapTimer);
+    gapTimer = null;
+  }
+  if (switchTimer !== null) {
+    clearTimeout(switchTimer);
+    switchTimer = null;
+  }
+}
+
+function handleTrackEnded(): void {
+  playPending = false;
+  currentTrackIdx = normalizeTrackIndex(currentTrackIdx + 1);
+  notifyTrackListeners();
+
+  if (!wantPlaying || musicVolume <= 0.001 || isDocHidden()) {
+    return;
+  }
+
+  // Brief velvet parlor breath between tracks before starting the next one.
+  clearPlaybackTimers();
+  gapTimer = setTimeout(() => {
+    gapTimer = null;
+    if (!wantPlaying || musicVolume <= 0.001 || isDocHidden()) return;
+    beginPlayback(0.25, true);
+  }, INTER_TRACK_GAP_MS);
+}
+
+function handleTrackError(): void {
+  playPending = false;
+  wantPlaying = false;
+}
+
 function ensureAudioElement(): HTMLAudioElement | null {
   if (audioEl) return audioEl;
   if (typeof Audio === 'undefined') return null;
-  const el = new Audio(casino1Url);
-  el.loop = true;
+
+  const track = MUSIC_TRACKS[currentTrackIdx];
+  const el = new Audio(track.url);
+  el.loop = false;
   el.preload = 'auto';
+  loadedTrackIdx = currentTrackIdx;
+
+  if (typeof el.addEventListener === 'function') {
+    el.addEventListener('ended', handleTrackEnded);
+    el.addEventListener('error', handleTrackError);
+  }
+
   audioEl = el;
   return el;
 }
@@ -85,24 +187,29 @@ function ensureGraph(
   return { c, gain: musicGain, duck: duckGain };
 }
 
-function clearPauseTimer(): void {
-  if (pauseTimer !== null) {
-    clearTimeout(pauseTimer);
-    pauseTimer = null;
-  }
-}
-
 function applyDirectFallbackVolume(): void {
   if (!audioEl || mediaSource) return;
   audioEl.volume = Math.max(0, Math.min(1, musicVolumeToGain(musicVolume) * duckLevel));
 }
 
-function beginPlayback(fadeSec: number): void {
-  clearPauseTimer();
+function beginPlayback(fadeSec: number, forceLoadTrack = false): void {
+  clearPlaybackTimers();
   if (musicVolume <= 0.001 || isDocHidden()) return;
 
   const el = ensureAudioElement();
   if (!el) return;
+
+  const trackChanged = forceLoadTrack || loadedTrackIdx !== currentTrackIdx;
+  if (trackChanged) {
+    const track = MUSIC_TRACKS[currentTrackIdx];
+    el.src = track.url;
+    try {
+      el.currentTime = 0;
+    } catch {
+      // Ignore if currentTime is not yet seekable before metadata loads.
+    }
+    loadedTrackIdx = currentTrackIdx;
+  }
 
   const graph = ensureGraph(el);
   wantPlaying = true;
@@ -117,19 +224,22 @@ function beginPlayback(fadeSec: number): void {
     applyDirectFallbackVolume();
   }
 
-  if (el.paused && !playPending) {
+  if (trackChanged || (el.paused && !playPending)) {
+    const gen = ++playGen;
     playPending = true;
     try {
       const p = el.play();
       if (p && typeof p.then === 'function') {
         p.then(
           () => {
+            if (gen !== playGen) return;
             playPending = false;
             if (!wantPlaying) {
               el.pause();
             }
           },
           () => {
+            if (gen !== playGen) return;
             // Autoplay blocked or interrupted — allow the next user gesture to retry cleanly.
             playPending = false;
             wantPlaying = false;
@@ -147,7 +257,7 @@ function beginPlayback(fadeSec: number): void {
 
 function suspendPlayback(immediate = false): void {
   wantPlaying = false;
-  clearPauseTimer();
+  clearPlaybackTimers();
   if (!audioEl) return;
 
   if (musicGain && !immediate) {
@@ -178,11 +288,67 @@ function suspendPlayback(immediate = false): void {
   }
 }
 
+/** Switch to a specific playlist track index with a brief click-free fade. */
+export function selectMusicTrack(index: number): MusicTrack {
+  const nextIdx = normalizeTrackIndex(index);
+  currentTrackIdx = nextIdx;
+  notifyTrackListeners();
+
+  // Manual track selection counts as a user gesture, while still respecting mute.
+  userUnlocked = true;
+  clearPlaybackTimers();
+
+  if (musicVolume <= 0.001 || isDocHidden()) {
+    return MUSIC_TRACKS[currentTrackIdx];
+  }
+
+  if (audioEl && !audioEl.paused && musicGain) {
+    const c = getAudioContext();
+    if (c) {
+      musicGain.gain.setTargetAtTime(0, c.currentTime, 0.02);
+      switchTimer = setTimeout(() => {
+        switchTimer = null;
+        if (musicVolume > 0.001 && !isDocHidden()) {
+          beginPlayback(0.25, true);
+        }
+      }, SWITCH_FADE_MS);
+      return MUSIC_TRACKS[currentTrackIdx];
+    }
+  }
+
+  beginPlayback(0.25, true);
+  return MUSIC_TRACKS[currentTrackIdx];
+}
+
+export function nextMusicTrack(): MusicTrack {
+  return selectMusicTrack(currentTrackIdx + 1);
+}
+
+export function prevMusicTrack(): MusicTrack {
+  return selectMusicTrack(currentTrackIdx - 1);
+}
+
+export function getCurrentMusicTrack(): { track: MusicTrack; index: number; total: number } {
+  return {
+    track: MUSIC_TRACKS[currentTrackIdx],
+    index: currentTrackIdx,
+    total: MUSIC_TRACKS.length,
+  };
+}
+
+/** Subscribe to active track changes (used by SettingsModal Now Playing bar). */
+export function subscribeMusicTrack(listener: TrackListener): () => void {
+  trackListeners.add(listener);
+  return () => {
+    trackListeners.delete(listener);
+  };
+}
+
 export function startMusic(): void {
   userUnlocked = true;
   if (musicVolume <= 0.001 || isDocHidden()) return;
-  // Already playing cleanly; just make sure AudioContext stays resumed after any OS route change.
-  if (wantPlaying && audioEl && !audioEl.paused) {
+  // Already playing (or waiting in the brief gap between tracks); ensure AudioContext stays resumed.
+  if (wantPlaying && (gapTimer !== null || switchTimer !== null || (audioEl && !audioEl.paused))) {
     if (mediaSource) getAudioContext();
     return;
   }
@@ -277,19 +443,26 @@ export function attachMusicLifecycle(): () => void {
 
 /** Internal test helper to reset singleton module state between test cases. */
 export function _resetMusicForTests(): void {
-  clearPauseTimer();
+  clearPlaybackTimers();
   if (duckTimer !== null) {
     clearTimeout(duckTimer);
     duckTimer = null;
   }
   if (audioEl) {
+    if (typeof audioEl.removeEventListener === 'function') {
+      audioEl.removeEventListener('ended', handleTrackEnded);
+      audioEl.removeEventListener('error', handleTrackError);
+    }
     try {
       audioEl.pause();
     } catch {
       // Ignore mock cleanup errors
     }
   }
+  trackListeners.clear();
   musicVolume = DEFAULT_MUSIC_VOLUME;
+  currentTrackIdx = 0;
+  loadedTrackIdx = -1;
   audioEl = null;
   mediaSource = null;
   mediaSourceFailed = false;
@@ -298,6 +471,7 @@ export function _resetMusicForTests(): void {
   userUnlocked = false;
   wantPlaying = false;
   playPending = false;
+  playGen = 0;
   duckLevel = 1;
   duckUntilMs = 0;
 }

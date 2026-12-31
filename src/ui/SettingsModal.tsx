@@ -2,10 +2,16 @@
  * Settings modal — Audio volumes (SFX + Music), Theme selector (2 starter + 5
  * unlockable reward themes), Screen Name editor, and gameplay options.
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Settings, START_BANKROLL, fmt } from './persist';
 import { getTheme, THEMES, ThemeId } from './themes';
 import { TOTAL_REWARDS } from './progression';
+import {
+  getCurrentMusicTrack,
+  nextMusicTrack,
+  prevMusicTrack,
+  subscribeMusicTrack,
+} from './music';
 import { sfx } from './sfx';
 
 export default function SettingsModal({
@@ -36,7 +42,15 @@ export default function SettingsModal({
   onClose: () => void;
 }) {
   const [nameDraft, setNameDraft] = useState(screenName);
+  const [trackInfo, setTrackInfo] = useState(() => getCurrentMusicTrack());
   const unlockedSet = new Set(unlockedThemes);
+
+  useEffect(() => {
+    setTrackInfo(getCurrentMusicTrack());
+    return subscribeMusicTrack(() => {
+      setTrackInfo(getCurrentMusicTrack());
+    });
+  }, []);
 
   function saveName() {
     const clean = nameDraft.trim().slice(0, 20);
@@ -122,6 +136,44 @@ export default function SettingsModal({
                   onUpdateSettings({ musicVolume: v });
                 }}
               />
+            </div>
+          </div>
+
+          <div className="music-playlist-bar">
+            <div className="music-playlist-info">
+              <div className="music-playlist-kicker">
+                LOUNGE PLAYLIST · {trackInfo.index + 1}/{trackInfo.total}
+              </div>
+              <div className="music-playlist-title">
+                <b>{trackInfo.track.title}</b>
+                <span className="music-playlist-sub"> · {trackInfo.track.subtitle}</span>
+              </div>
+            </div>
+            <div className="music-playlist-controls">
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                title="Previous lounge track"
+                aria-label="Previous lounge track"
+                onClick={() => {
+                  sfx.click();
+                  prevMusicTrack();
+                }}
+              >
+                ⏮
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-small"
+                title="Next lounge track"
+                aria-label="Next lounge track"
+                onClick={() => {
+                  sfx.click();
+                  nextMusicTrack();
+                }}
+              >
+                ⏭
+              </button>
             </div>
           </div>
         </section>
