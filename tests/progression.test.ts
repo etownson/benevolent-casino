@@ -10,6 +10,7 @@ import {
   buildTeaseAnnouncement,
   getPrizeHype,
   getSelfWorthTier,
+  getWorthRankVerdict,
 } from '../src/ui/progression';
 import { STARTER_THEMES, THEMES, UNLOCKABLE_THEMES, getTheme, isValidThemeId } from '../src/ui/themes';
 
@@ -56,5 +57,15 @@ describe('progression & self-worth tiers', () => {
     const msg = buildTeaseAnnouncement('AcePlayer', 4000, GOAL_CREDITS, 0, 50);
     expect(msg).toContain('AcePlayer');
     expect(msg).toContain('3,500');
+  });
+
+  it('produces escalating humorous BCC rank verdicts across leaderboard positions', () => {
+    expect(getWorthRankVerdict(1, 50).title).toBe('SUPREME HUMAN BEING');
+    expect(getWorthRankVerdict(2, 50).title).toBe('NEARLY ADEQUATE');
+    expect(getWorthRankVerdict(3, 50).title).toBe('RESPECTABLE ASSET');
+    expect(getWorthRankVerdict(7, 50).title).toBe('BOARDROOM FAVORITE');
+    expect(getWorthRankVerdict(12, 100).title).toBe('ABOVE-AVERAGE PERSON');
+    expect(getWorthRankVerdict(45, 100).title).toBe('WORK IN PROGRESS');
+    expect(getWorthRankVerdict(95, 100).title).toBe('FINANCIALLY HUMBLE');
   });
 });

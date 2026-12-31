@@ -17,6 +17,8 @@ export interface Settings {
   advisor: boolean;
   /** Easter egg: BJ Hi-Lo count mirror. */
   countMirror: boolean;
+  /** Automatically publish balance to BCC's global Self-Worth Index™ leaderboard. */
+  leaderboardOptIn: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -26,13 +28,22 @@ export const DEFAULT_SETTINGS: Settings = {
   turbo: false,
   advisor: false,
   countMirror: false,
+  leaderboardOptIn: true,
 };
 
 export interface PlayerProfile {
+  /** Stable per-browser UUID used to update the player's own leaderboard row. */
+  playerId: string;
+  /** Secret local token hashed on the server so only this browser can update/delete its row. */
+  leaderboardToken: string;
   screenName: string;
   onboarded: boolean;
   rewardsClaimed: number;
   goalCredits: number;
+  /** Cumulative credits spent redeeming BCC Grand Prizes (preserved in All-Time Worth). */
+  creditsRedeemed: number;
+  /** Highest (bankroll + creditsRedeemed) ever reached; immune to Dignity Top-Up inflation. */
+  peakWorth: number;
   unlockedThemes: ThemeId[];
   handsPlayed: number;
   lastMilestonePct: number;
@@ -40,11 +51,44 @@ export interface PlayerProfile {
   familyFinaleSeen: boolean;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TOKEN_RE = /^[A-Za-z0-9_-]{32,128}$/;
+
+function randomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < byteCount; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function generatePlayerId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().toLowerCase();
+  }
+  const hex = randomHex(16);
+  // RFC 4122 v4 variant bits
+  const v = ((parseInt(hex.slice(16, 18), 16) & 0x3f) | 0x80).toString(16).padStart(2, '0');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-${v}${hex.slice(18, 20)}-${hex.slice(20, 32)}`;
+}
+
+export function generateLeaderboardToken(): string {
+  return randomHex(32);
+}
+
 export const DEFAULT_PROFILE: PlayerProfile = {
+  playerId: '',
+  leaderboardToken: '',
   screenName: '',
   onboarded: false,
   rewardsClaimed: 0,
   goalCredits: GOAL_CREDITS,
+  creditsRedeemed: 0,
+  peakWorth: START_BANKROLL,
   unlockedThemes: [...STARTER_THEMES],
   handsPlayed: 0,
   lastMilestonePct: 0,
@@ -67,11 +111,20 @@ function clampUnit(v: unknown, fallback: number): number {
 }
 
 export function loadPersisted(): Persisted {
+  const freshIdentity = () => ({
+    playerId: generatePlayerId(),
+    leaderboardToken: generateLeaderboardToken(),
+  });
   const fallback: Persisted = {
     bankroll: START_BANKROLL,
     rebate: serializeRebate(makeRebateState()),
     settings: { ...DEFAULT_SETTINGS },
-    profile: { ...DEFAULT_PROFILE, unlockedThemes: [...STARTER_THEMES], claimedTournaments: [] },
+    profile: {
+      ...DEFAULT_PROFILE,
+      ...freshIdentity(),
+      unlockedThemes: [...STARTER_THEMES],
+      claimedTournaments: [],
+    },
   };
   try {
     const raw = localStorage.getItem(KEY);
@@ -115,11 +168,47 @@ export function loadPersisted(): Persisted {
     const screenName =
       typeof rawProfile.screenName === 'string' ? rawProfile.screenName.trim().slice(0, 20) : '';
 
+    const bankroll =
+      typeof p.bankroll === 'number' && Number.isFinite(p.bankroll) && p.bankroll >= 0
+        ? Math.round(p.bankroll * 10) / 10
+        : START_BANKROLL;
+
+    const rewardsClaimed =
+      typeof rawProfile.rewardsClaimed === 'number' && Number.isFinite(rawProfile.rewardsClaimed)
+        ? Math.max(0, Math.min(5, Math.floor(rawProfile.rewardsClaimed)))
+        : 0;
+
+    // Migrate existing saves: credit previously claimed Grand Prizes toward All-Time Worth.
+    const defaultRedeemed = rewardsClaimed * (GOAL_CREDITS - START_BANKROLL);
+    const creditsRedeemed =
+      typeof rawProfile.creditsRedeemed === 'number' &&
+      Number.isFinite(rawProfile.creditsRedeemed) &&
+      rawProfile.creditsRedeemed >= 0
+        ? Math.round(rawProfile.creditsRedeemed * 10) / 10
+        : defaultRedeemed;
+
+    const currentTotalWorth = Math.round((bankroll + creditsRedeemed) * 10) / 10;
+    const rawPeak =
+      typeof rawProfile.peakWorth === 'number' &&
+      Number.isFinite(rawProfile.peakWorth) &&
+      rawProfile.peakWorth >= 0
+        ? Math.round(rawProfile.peakWorth * 10) / 10
+        : Math.max(currentTotalWorth, START_BANKROLL);
+    const peakWorth = Math.max(rawPeak, currentTotalWorth);
+
+    const playerId =
+      typeof rawProfile.playerId === 'string' && UUID_RE.test(rawProfile.playerId.trim())
+        ? rawProfile.playerId.trim().toLowerCase()
+        : generatePlayerId();
+
+    const leaderboardToken =
+      typeof rawProfile.leaderboardToken === 'string' &&
+      TOKEN_RE.test(rawProfile.leaderboardToken.trim())
+        ? rawProfile.leaderboardToken.trim()
+        : generateLeaderboardToken();
+
     return {
-      bankroll:
-        typeof p.bankroll === 'number' && Number.isFinite(p.bankroll) && p.bankroll >= 0
-          ? p.bankroll
-          : START_BANKROLL,
+      bankroll,
       rebate: typeof p.rebate === 'string' ? p.rebate : fallback.rebate,
       settings: {
         sfxVolume,
@@ -132,20 +221,25 @@ export function loadPersisted(): Persisted {
           typeof rawSettings.countMirror === 'boolean'
             ? rawSettings.countMirror
             : DEFAULT_SETTINGS.countMirror,
+        leaderboardOptIn:
+          typeof rawSettings.leaderboardOptIn === 'boolean'
+            ? rawSettings.leaderboardOptIn
+            : DEFAULT_SETTINGS.leaderboardOptIn,
       },
       profile: {
+        playerId,
+        leaderboardToken,
         screenName,
         onboarded: Boolean(rawProfile.onboarded && screenName.length > 0),
-        rewardsClaimed:
-          typeof rawProfile.rewardsClaimed === 'number' && Number.isFinite(rawProfile.rewardsClaimed)
-            ? Math.max(0, Math.min(5, Math.floor(rawProfile.rewardsClaimed)))
-            : 0,
+        rewardsClaimed,
         goalCredits:
           typeof rawProfile.goalCredits === 'number' &&
           Number.isFinite(rawProfile.goalCredits) &&
           rawProfile.goalCredits >= 1000
             ? rawProfile.goalCredits
             : GOAL_CREDITS,
+        creditsRedeemed,
+        peakWorth,
         unlockedThemes,
         handsPlayed:
           typeof rawProfile.handsPlayed === 'number' && Number.isFinite(rawProfile.handsPlayed)

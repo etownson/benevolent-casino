@@ -176,7 +176,7 @@ export default function SettingsModal({
 
         {/* Identity */}
         <section className="settings-section">
-          <div className="settings-section-title">PLAYER IDENTITY</div>
+          <div className="settings-section-title">PLAYER IDENTITY &amp; PUBLIC WORTH</div>
           <div className="settings-name-row">
             <input
               type="text"
@@ -199,6 +199,23 @@ export default function SettingsModal({
               SAVE NAME
             </button>
           </div>
+          <label className="settings-lb-optin">
+            <input
+              type="checkbox"
+              checked={settings.leaderboardOptIn}
+              onChange={(e) => {
+                sfx.click();
+                onUpdateSettings({ leaderboardOptIn: e.target.checked });
+              }}
+            />
+            <span>
+              <b>Publish my self-worth on the BCC Leaderboard</b>
+              <small>
+                Uncheck to remove your name from The Official Self-Worth Index™ and live in humble
+                anonymity.
+              </small>
+            </span>
+          </label>
         </section>
 
         {/* Gameplay & Extras */}

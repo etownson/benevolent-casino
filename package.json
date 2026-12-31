@@ -11,6 +11,9 @@
     "test": "vitest run",
     "verify": "tsx sim/verify.ts",
     "typecheck:server": "tsc -p tsconfig.server.json",
+    "types:worker": "wrangler types",
+    "db:migrate:local": "wrangler d1 migrations apply benevolent-casino-leaderboard --local",
+    "db:migrate:remote": "wrangler d1 migrations apply benevolent-casino-leaderboard --remote",
     "dev:server": "wrangler dev",
     "deploy": "npm run build:worker && wrangler deploy"
   },

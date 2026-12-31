@@ -213,10 +213,72 @@ export function getResortPitch(rewardsClaimed: number): ResortPitch {
   return RESORT_PITCHES[idx];
 }
 
+export interface WorthRankVerdict {
+  badge: string;
+  title: string;
+  quip: string;
+}
+
+/** Humorous BCC corporate appraisal of a player's leaderboard standing. */
+export function getWorthRankVerdict(rank: number, totalPlayers: number): WorthRankVerdict {
+  const safeRank = Math.max(1, Math.floor(rank));
+  const safeTotal = Math.max(safeRank, Math.floor(totalPlayers));
+  if (safeRank === 1) {
+    return {
+      badge: '👑',
+      title: 'SUPREME HUMAN BEING',
+      quip: 'The Board of Directors weeps openly at your perfection.',
+    };
+  }
+  if (safeRank === 2) {
+    return {
+      badge: '🥈',
+      title: 'NEARLY ADEQUATE',
+      quip: 'One lucky shoe away from being the favorite child.',
+    };
+  }
+  if (safeRank === 3) {
+    return {
+      badge: '🥉',
+      title: 'RESPECTABLE ASSET',
+      quip: 'Bronze-tier dignity! Your name is whispered near the buffet.',
+    };
+  }
+  if (safeRank <= 10) {
+    return {
+      badge: '💎',
+      title: 'BOARDROOM FAVORITE',
+      quip: 'VIP shrimp-viewing privileges preliminarily approved.',
+    };
+  }
+  const pct = safeRank / safeTotal;
+  if (pct <= 0.25) {
+    return {
+      badge: '✨',
+      title: 'ABOVE-AVERAGE PERSON',
+      quip: 'Statistically superior to most casino guests.',
+    };
+  }
+  if (pct <= 0.65) {
+    return {
+      badge: '📈',
+      title: 'WORK IN PROGRESS',
+      quip: 'Acceptable human value. More Blackjack recommended.',
+    };
+  }
+  return {
+    badge: '🪙',
+    title: 'FINANCIALLY HUMBLE',
+    quip: 'Don’t despair — our guilt-driven +EV tables exist to fix you.',
+  };
+}
+
 export const FLOOR_MARQUEE_TEASES = [
   'REMINDER: Your credit balance is a scientifically verified measure of your true self-worth!',
+  'THE OFFICIAL SELF-WORTH INDEX™ IS LIVE: Compare your exact human value against every guest in real time!',
   'BCC GUARANTEE: Every machine pays OVER 100% with smart play — our guilt is your gain!',
   'WHO NEEDS THERAPY WHEN YOU CAN REACH 7,500 CR AND CLAIM THE HUGE ENORMOUS AWESOME PRIZE?!',
+  'PRESS L FOR THE SELF-WORTH INDEX™ — Nothing validates existence like outranking strangers in fictional credits!',
   'BLACKJACK PAYS 3:1 ON NATURALS · 2:1 ON ANY 21 · PLAYER WINS ALL 21 PUSHES!',
   'JACKS OR BETTER BOOSTED: TWO PAIR 3× · TRIPS 4× · STRAIGHT 5× · FLUSH 9× · FULL HOUSE 12×!',
   'ASK YOURSELF: Are you playing fast enough to earn BCC’s HUGE ENORMOUS AWESOME PRIZE?',

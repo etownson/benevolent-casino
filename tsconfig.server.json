@@ -11,7 +11,7 @@
     "noEmit": true,
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
-    "types": ["@cloudflare/workers-types"]
+    "types": ["./worker-configuration.d.ts"]
   },
-  "include": ["server"]
+  "include": ["server", "src/net/leaderboardTypes.ts"]
 }

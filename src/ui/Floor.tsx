@@ -11,8 +11,10 @@ import {
   FLOOR_MARQUEE_TEASES,
   getPrizeHype,
   getSelfWorthTier,
+  getWorthRankVerdict,
   TOTAL_REWARDS,
 } from './progression';
+import { isLeaderboardAvailable } from '../net/leaderboard';
 import { TOURNAMENT_WIN_PRIZE_PER_ROUND } from '../net/protocol';
 import useHotkeys from './useHotkeys';
 
@@ -20,9 +22,12 @@ export default function Floor({
   bankroll,
   rebate,
   profile,
+  lbSummary,
+  leaderboardOptIn,
   onEnterBlackjack,
   onEnterVideoPoker,
   onEnterTournament,
+  onOpenLeaderboard,
   onRefill,
   onOpenPrize,
   onOpenCertificate,
@@ -31,17 +36,21 @@ export default function Floor({
   bankroll: number;
   rebate: MachineProps['rebate'];
   profile: PlayerProfile;
+  lbSummary: { rank: number; totalPlayers: number } | null;
+  leaderboardOptIn: boolean;
   onEnterBlackjack: () => void;
   onEnterVideoPoker: () => void;
   onEnterTournament: () => void;
+  onOpenLeaderboard: () => void;
   onRefill: () => void;
   onOpenPrize: () => void;
   onOpenCertificate: () => void;
   onOpenSettings: () => void;
 }) {
-  // The tournament needs the Worker's /ws endpoint (routed by Cloudflare on
-  // benevolent-casino.lamest.games and proxied locally); raw *.github.io has none.
+  // Tournament (/ws) and Leaderboard (/api) need the Cloudflare Worker routes
+  // on benevolent-casino.lamest.games (or local wrangler dev); raw *.github.io has none.
   const canTournament = !location.hostname.endsWith('github.io');
+  const canLeaderboard = isLeaderboardAvailable();
   const [marqueeIdx, setMarqueeIdx] = useState(0);
 
   useEffect(() => {
@@ -55,6 +64,7 @@ export default function Floor({
     b: onEnterBlackjack,
     v: onEnterVideoPoker,
     ...(canTournament ? { t: onEnterTournament } : {}),
+    ...(canLeaderboard ? { l: onOpenLeaderboard } : {}),
   });
 
   const tier = getSelfWorthTier(bankroll, profile.goalCredits, profile.rewardsClaimed);
@@ -161,6 +171,47 @@ export default function Floor({
               </button>
             </div>
           </div>
+        )}
+
+        {canLeaderboard && (
+          <button
+            type="button"
+            className="floor-rank-strip"
+            onClick={onOpenLeaderboard}
+            title="Open The Official Self-Worth Index™ (L)"
+          >
+            <div className="floor-rank-left">
+              <span className="floor-rank-trophy" aria-hidden="true">
+                🏆
+              </span>
+              <span className="floor-rank-title">SELF-WORTH INDEX™</span>
+              {!leaderboardOptIn ? (
+                <span className="floor-rank-status">
+                  🕵️ Incognito Humility Mode · View Global Standings
+                </span>
+              ) : lbSummary ? (
+                (() => {
+                  const verdict = getWorthRankVerdict(lbSummary.rank, lbSummary.totalPlayers);
+                  return (
+                    <span className="floor-rank-status">
+                      <b>
+                        #{lbSummary.rank} of {lbSummary.totalPlayers.toLocaleString()}
+                      </b>{' '}
+                      · {verdict.badge} {verdict.title}
+                    </span>
+                  );
+                })()
+              ) : (
+                <span className="floor-rank-status">
+                  Compare your scientifically measured human value against every guest
+                </span>
+              )}
+            </div>
+            <span className="floor-rank-cta">
+              <span className="keycap floor-rank-key">L</span>
+              OPEN LEDGER →
+            </span>
+          </button>
         )}
       </div>
 
@@ -310,6 +361,12 @@ export default function Floor({
             <>
               {' · '}
               <b>T</b>ournament
+            </>
+          )}
+          {canLeaderboard && (
+            <>
+              {' · '}
+              <b>L</b>eaderboard
             </>
           )}{' '}
           · press <b>?</b> for all hotkeys · click <b>⚙</b> for themes &amp; audio

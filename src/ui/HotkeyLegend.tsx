@@ -38,6 +38,7 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
               ['B', 'Sit down at Blackjack'],
               ['V', 'Sit down at Video Poker'],
               ['T', 'Two-player Tournament'],
+              ['L', 'Open Self-Worth Leaderboard'],
             ]}
           />
           <Group

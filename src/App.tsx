@@ -31,12 +31,19 @@ import {
 import { ThemeId } from './ui/themes';
 import { setSfxVolume, sfx } from './ui/sfx';
 import { attachMusicLifecycle, setMusicVolume } from './ui/music';
+import {
+  isLeaderboardAvailable,
+  removeFromLeaderboard,
+  syncLeaderboardScore,
+  SyncScoreRequest,
+} from './net/leaderboard';
 import Floor from './ui/Floor';
 import BlackjackTable from './ui/BlackjackTable';
 import VideoPoker from './ui/VideoPoker';
 import Tournament from './ui/Tournament';
 import RebateMeter from './ui/RebateMeter';
 import HotkeyLegend from './ui/HotkeyLegend';
+import LeaderboardModal from './ui/LeaderboardModal';
 import OnboardingModal from './ui/OnboardingModal';
 import SettingsModal from './ui/SettingsModal';
 import PrizeCeremonyModal from './ui/PrizeCeremonyModal';
@@ -52,10 +59,14 @@ export default function App() {
   const [profile, setProfile] = useState<PlayerProfile>(initial.current.profile);
   const [showSettings, setShowSettings] = useState(false);
   const [showLegend, setShowLegend] = useState(false);
+  const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(!initial.current.profile.onboarded);
   const [prizeModalMode, setPrizeModalMode] = useState<'redeem' | 'family-finale' | null>(null);
   const [teaseToast, setTeaseToast] = useState<string | null>(null);
   const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
+  const [lbSummary, setLbSummary] = useState<{ rank: number; totalPlayers: number } | null>(null);
+
+  const canLeaderboard = isLeaderboardAvailable();
 
   const rebateRef = useRef<RebateState>(deserializeRebate(initial.current.rebate));
   const [rebateTick, setRebateTick] = useState(0);
@@ -63,11 +74,18 @@ export default function App() {
   bankrollRef.current = bankroll;
   const profileRef = useRef(profile);
   profileRef.current = profile;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
   const celIdRef = useRef(0);
   const celTimerRef = useRef<number | null>(null);
   const teaseTimerRef = useRef<number | null>(null);
   /** If the player clicks "claim later", suppress auto-popup for this reward tier. */
   const snoozedRewardRef = useRef<number>(-1);
+  const lastSyncedSigRef = useRef('');
+  const lastSyncedMetaRef = useRef({ name: '', rewards: -1 });
+  const lastSyncAtRef = useRef(0);
+  const syncTimerRef = useRef<number | null>(null);
+  const syncInFlightRef = useRef<Promise<void> | null>(null);
 
   // Deep link (?t=CODE): land in the tournament as a guest (after onboarding if first-time).
   const [inviteRoom, setInviteRoom] = useState<string | null>(null);
@@ -111,6 +129,18 @@ export default function App() {
     return attachMusicLifecycle();
   }, []);
 
+  // Keep peak All-Time Worth monotonically updated across all bankroll changes
+  // (blackjack, video poker, tournaments, rebates) without inflating on Dignity Top-Ups.
+  useEffect(() => {
+    const totalWorth = Math.round((bankroll + profile.creditsRedeemed) * 10) / 10;
+    if (totalWorth > profile.peakWorth) {
+      setProfile((p) => {
+        const nextPeak = Math.max(p.peakWorth, Math.round((bankroll + p.creditsRedeemed) * 10) / 10);
+        return nextPeak > p.peakWorth ? { ...p, peakWorth: nextPeak } : p;
+      });
+    }
+  }, [bankroll, profile.creditsRedeemed, profile.peakWorth]);
+
   // Persist on every state change (retains credit balances, screen name, unlocked themes, settings)
   useEffect(() => {
     savePersisted({
@@ -120,6 +150,140 @@ export default function App() {
       profile,
     });
   }, [bankroll, settings, profile, screen, rebateTick]);
+
+  const buildLeaderboardPayload = useCallback((): SyncScoreRequest | null => {
+    const p = profileRef.current;
+    if (!p.onboarded || !p.screenName || !p.playerId || !p.leaderboardToken) return null;
+    const curBank = bankrollRef.current;
+    const allTimeWorth = Math.max(
+      p.peakWorth,
+      Math.round((curBank + p.creditsRedeemed) * 10) / 10,
+    );
+    return {
+      playerId: p.playerId,
+      editToken: p.leaderboardToken,
+      screenName: p.screenName,
+      currentCredits: curBank,
+      allTimeWorth,
+      rewardsClaimed: p.rewardsClaimed,
+      handsPlayed: p.handsPlayed,
+    };
+  }, []);
+
+  const syncLeaderboardNow = useCallback(
+    async (opts?: { force?: boolean; keepalive?: boolean }): Promise<void> => {
+      if (!canLeaderboard || !settingsRef.current.leaderboardOptIn) return;
+      const payload = buildLeaderboardPayload();
+      if (!payload) return;
+      const sig = `${payload.screenName}|${payload.currentCredits}|${payload.allTimeWorth}|${payload.rewardsClaimed}|${payload.handsPlayed}`;
+      if (!opts?.force && sig === lastSyncedSigRef.current) return;
+
+      if (opts?.keepalive) {
+        try {
+          await syncLeaderboardScore(payload, { keepalive: true });
+          lastSyncedSigRef.current = sig;
+        } catch {
+          // Best-effort unload flush; ignore transient errors.
+        }
+        return;
+      }
+
+      if (syncInFlightRef.current) {
+        await syncInFlightRef.current;
+      }
+
+      // Re-check latest payload after awaiting any prior request.
+      const latest = buildLeaderboardPayload();
+      if (!latest || !settingsRef.current.leaderboardOptIn) return;
+      const latestSig = `${latest.screenName}|${latest.currentCredits}|${latest.allTimeWorth}|${latest.rewardsClaimed}|${latest.handsPlayed}`;
+      if (!opts?.force && latestSig === lastSyncedSigRef.current) return;
+
+      const task = (async () => {
+        try {
+          const res = await syncLeaderboardScore(latest);
+          lastSyncAtRef.current = Date.now();
+          if (!res.throttled) {
+            lastSyncedSigRef.current = latestSig;
+            lastSyncedMetaRef.current = {
+              name: latest.screenName,
+              rewards: latest.rewardsClaimed,
+            };
+          }
+          setLbSummary({ rank: res.rank, totalPlayers: res.totalPlayers });
+        } catch {
+          // Non-blocking background sync — modal surfaces errors explicitly when opened.
+        }
+      })();
+
+      syncInFlightRef.current = task;
+      try {
+        await task;
+      } finally {
+        if (syncInFlightRef.current === task) syncInFlightRef.current = null;
+      }
+    },
+    [buildLeaderboardPayload, canLeaderboard],
+  );
+
+  // Automatic throttled background sync (immediate on initial registration, renames, and prizes).
+  useEffect(() => {
+    if (!canLeaderboard || !settings.leaderboardOptIn || !profile.onboarded || !profile.screenName) {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      return;
+    }
+
+    const allTimeWorth = Math.max(
+      profile.peakWorth,
+      Math.round((bankroll + profile.creditsRedeemed) * 10) / 10,
+    );
+    const sig = `${profile.screenName}|${bankroll}|${allTimeWorth}|${profile.rewardsClaimed}|${profile.handsPlayed}`;
+    if (sig === lastSyncedSigRef.current) return;
+
+    const isInitialOrMilestone =
+      lastSyncedSigRef.current === '' ||
+      profile.screenName !== lastSyncedMetaRef.current.name ||
+      profile.rewardsClaimed !== lastSyncedMetaRef.current.rewards;
+
+    const elapsed = Date.now() - lastSyncAtRef.current;
+    const delayMs = isInitialOrMilestone ? 200 : Math.max(1500, 8000 - elapsed);
+
+    if (syncTimerRef.current !== null) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      void syncLeaderboardNow();
+    }, delayMs);
+
+    return () => {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+    };
+  }, [
+    bankroll,
+    canLeaderboard,
+    profile.creditsRedeemed,
+    profile.handsPlayed,
+    profile.onboarded,
+    profile.peakWorth,
+    profile.rewardsClaimed,
+    profile.screenName,
+    settings.leaderboardOptIn,
+    syncLeaderboardNow,
+  ]);
+
+  // Flush unsynced balance on tab close / hide so a final winning streak isn't lost.
+  useEffect(() => {
+    if (!canLeaderboard) return;
+    function flushOnHide() {
+      void syncLeaderboardNow({ keepalive: true });
+    }
+    window.addEventListener('pagehide', flushOnHide);
+    return () => window.removeEventListener('pagehide', flushOnHide);
+  }, [canLeaderboard, syncLeaderboardNow]);
 
   const showTease = useCallback((text: string) => {
     setTeaseToast(text);
@@ -236,7 +400,34 @@ export default function App() {
   }
 
   function updateSettings(patch: Partial<Settings>) {
-    setSettings((s) => ({ ...s, ...patch }));
+    const turningOffLeaderboard =
+      patch.leaderboardOptIn === false && settingsRef.current.leaderboardOptIn;
+    const turningOnLeaderboard =
+      patch.leaderboardOptIn === true && !settingsRef.current.leaderboardOptIn;
+
+    setSettings((s) => {
+      const next = { ...s, ...patch };
+      settingsRef.current = next;
+      return next;
+    });
+
+    if (turningOffLeaderboard) {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      lastSyncedSigRef.current = '';
+      setLbSummary(null);
+      if (canLeaderboard && profileRef.current.playerId && profileRef.current.leaderboardToken) {
+        void removeFromLeaderboard({
+          playerId: profileRef.current.playerId,
+          editToken: profileRef.current.leaderboardToken,
+        }).catch(() => {});
+      }
+    } else if (turningOnLeaderboard) {
+      lastSyncedSigRef.current = '';
+      void syncLeaderboardNow({ force: true });
+    }
   }
 
   function updateScreenName(nextName: string) {
@@ -258,6 +449,8 @@ export default function App() {
   function handlePrizeRedeem(themeId: ThemeId, equipNow: boolean, _viaResort: boolean) {
     // Either choice costs accumulated credits and returns the player to START_BANKROLL (500 CR),
     // resets the goal to the original GOAL_CREDITS, and unlocks the chosen theme!
+    // Preserve redeemed credits toward All-Time Worth so claiming prizes never erases leaderboard legacy.
+    const spentCredits = Math.max(0, Math.round((bankrollRef.current - START_BANKROLL) * 10) / 10);
     setBankroll(START_BANKROLL);
     bankrollRef.current = START_BANKROLL;
     snoozedRewardRef.current = -1;
@@ -265,10 +458,14 @@ export default function App() {
       const unlocked = p.unlockedThemes.includes(themeId)
         ? p.unlockedThemes
         : [...p.unlockedThemes, themeId];
+      const nextRedeemed = Math.round((p.creditsRedeemed + spentCredits) * 10) / 10;
+      const nextPeak = Math.max(p.peakWorth, Math.round((START_BANKROLL + nextRedeemed) * 10) / 10);
       return {
         ...p,
         rewardsClaimed: Math.min(TOTAL_REWARDS, p.rewardsClaimed + 1),
         goalCredits: GOAL_CREDITS,
+        creditsRedeemed: nextRedeemed,
+        peakWorth: nextPeak,
         unlockedThemes: unlocked,
         lastMilestonePct: 0,
       };
@@ -309,7 +506,8 @@ export default function App() {
   );
 
   // Capture-phase modal/hotkey guard: while any modal is open, swallow machine hotkeys
-  const anyModalOpen = showLegend || showSettings || showOnboarding || prizeModalMode !== null;
+  const anyModalOpen =
+    showLegend || showSettings || showLeaderboard || showOnboarding || prizeModalMode !== null;
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -334,6 +532,9 @@ export default function App() {
           if (showLegend) {
             sfx.click();
             setShowLegend(false);
+          } else if (showLeaderboard) {
+            sfx.click();
+            setShowLeaderboard(false);
           } else if (showSettings) {
             sfx.click();
             setShowSettings(false);
@@ -343,7 +544,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [anyModalOpen, showLegend, showSettings, showOnboarding, prizeModalMode]);
+  }, [anyModalOpen, showLegend, showLeaderboard, showSettings, showOnboarding, prizeModalMode]);
 
   const tier = getSelfWorthTier(bankroll, profile.goalCredits, profile.rewardsClaimed);
   const hype = getPrizeHype(profile.rewardsClaimed);
@@ -432,6 +633,22 @@ export default function App() {
             {fmt(bankroll)} CR
           </div>
 
+          {canLeaderboard && (
+            <button
+              className="btn btn-ghost btn-small header-lb-btn"
+              title="The Official Self-Worth Index™ Leaderboard (L)"
+              onClick={() => {
+                sfx.click();
+                setShowLeaderboard(true);
+              }}
+            >
+              <span>🏆</span>
+              {lbSummary && settings.leaderboardOptIn && (
+                <span className="header-lb-rank">#{lbSummary.rank}</span>
+              )}
+            </button>
+          )}
+
           <button
             className="btn btn-ghost btn-icon"
             title="Hotkeys (?)"
@@ -471,6 +688,8 @@ export default function App() {
           bankroll={bankroll}
           rebate={rebateRef.current}
           profile={profile}
+          lbSummary={lbSummary}
+          leaderboardOptIn={settings.leaderboardOptIn}
           onEnterBlackjack={() => {
             sfx.chip();
             setScreen('blackjack');
@@ -482,6 +701,10 @@ export default function App() {
           onEnterTournament={() => {
             sfx.chip();
             setScreen('tournament');
+          }}
+          onOpenLeaderboard={() => {
+            sfx.click();
+            setShowLeaderboard(true);
           }}
           onRefill={() => {
             sfx.win();
@@ -578,6 +801,27 @@ export default function App() {
               snoozedRewardRef.current = profileRef.current.rewardsClaimed;
             }
             setPrizeModalMode(null);
+          }}
+        />
+      )}
+
+      {showLeaderboard && canLeaderboard && (
+        <LeaderboardModal
+          playerId={profile.playerId}
+          screenName={profile.screenName}
+          bankroll={bankroll}
+          allTimeWorth={Math.max(
+            profile.peakWorth,
+            Math.round((bankroll + profile.creditsRedeemed) * 10) / 10,
+          )}
+          rewardsClaimed={profile.rewardsClaimed}
+          optIn={settings.leaderboardOptIn}
+          onSyncNow={() => syncLeaderboardNow({ force: true })}
+          onEnableOptIn={() => updateSettings({ leaderboardOptIn: true })}
+          onStandingUpdate={setLbSummary}
+          onClose={() => {
+            sfx.click();
+            setShowLeaderboard(false);
           }}
         />
       )}
