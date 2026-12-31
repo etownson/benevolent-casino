@@ -811,10 +811,10 @@ function playBjOutcomeSfx(
     sfx.blackjack();
     celebrate?.('big', 'NATURAL BLACKJACK · 3:1!', `+${fmt(net)} CR`);
   } else if (has21Win && net > 0) {
-    sfx.mediumWin();
+    sfx.blackjack21();
     celebrate?.('medium', '21! PAYS 2:1!', `+${fmt(net)} CR`);
   } else if (net > 0) {
-    sfx.win();
+    sfx.blackjackWin();
   } else if (net === 0) {
     sfx.push();
   } else if (results.every((r) => r === 'bust')) {

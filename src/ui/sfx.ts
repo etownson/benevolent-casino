@@ -167,6 +167,18 @@ function coinClink(c: AudioContext, out: AudioNode, t: number, pitchScale = 1, g
   tone(c, out, 5274 * pitchScale, t + 0.006, 0.04, 'sine', gain * 0.3);
 }
 
+/**
+ * Recorded slot-machine coin payout (same sample as Video Poker wins),
+ * with the synthesized dispenser as a fallback until the sample decodes.
+ */
+function winCoinPour(c: AudioContext, out: AudioNode, start: number, durSec: number, gain: number): void {
+  if (coinPayoutBuffer && coinPayoutBuffer.duration > 0.2) {
+    scheduleSampledCoinPour(c, out, coinPayoutBuffer, { start, durSec, gain });
+  } else {
+    scheduleCoinDrop(c, out, start, { bareTray: true, settleBounce: true });
+  }
+}
+
 export const sfx = {
   click(): void {
     const b = bus();
@@ -286,9 +298,49 @@ export const sfx = {
       tone(b.c, b.out, f, t + 0.38, 0.72, 'triangle', 0.085);
       tone(b.c, b.out, f * 2, t + 0.38, 0.55, 'sine', 0.035);
     });
-    for (let i = 0; i < 8; i++) {
-      coinClink(b.c, b.out, t + 0.22 + i * 0.07, 0.95 + (i % 3) * 0.1, 0.075);
-    }
+    winCoinPour(b.c, b.out, t + 0.22, 1.5, 0.95);
+  },
+
+  /** Blackjack small win — same melody as win(), with real slot-machine coin pour. */
+  blackjackWin(): void {
+    const b = bus();
+    if (!b) return;
+    const t = b.c.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+      tone(b.c, b.out, f, t + i * 0.065, 0.16, 'triangle', 0.1);
+      tone(b.c, b.out, f * 2, t + i * 0.065, 0.11, 'sine', 0.035);
+    });
+    winCoinPour(b.c, b.out, t + 0.08, 0.48, 0.85);
+  },
+
+  /** Blackjack 21 (2:1) — same melody as mediumWin(), with real slot-machine coin pour. */
+  blackjack21(): void {
+    const b = bus();
+    if (!b) return;
+    const t = b.c.currentTime;
+    const notes = [523.25, 659.25, 783.99, 987.77, 1046.5, 1318.5];
+    notes.forEach((f, i) => {
+      tone(b.c, b.out, f, t + i * 0.06, 0.22, 'triangle', 0.11);
+      tone(b.c, b.out, f * 2, t + i * 0.06, 0.14, 'sine', 0.04);
+    });
+    winCoinPour(b.c, b.out, t + 0.12, 0.82, 0.9);
+  },
+
+  /** Blackjack big table win — same melody as bigWin(), with real slot-machine coin pour. */
+  blackjackBigWin(): void {
+    const b = bus();
+    if (!b) return;
+    const t = b.c.currentTime;
+    const melody = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98, 2093.0];
+    melody.forEach((f, i) => {
+      tone(b.c, b.out, f, t + i * 0.07, 0.28, 'triangle', 0.12);
+      tone(b.c, b.out, f * 0.5, t + i * 0.07, 0.25, 'sawtooth', 0.025);
+    });
+    [523.25, 659.25, 783.99, 1046.5, 1567.98].forEach((f) => {
+      tone(b.c, b.out, f, t + 0.52, 0.65, 'triangle', 0.075);
+      tone(b.c, b.out, f * 2, t + 0.52, 0.55, 'sine', 0.03);
+    });
+    winCoinPour(b.c, b.out, t + 0.18, 1.15, 0.95);
   },
 
   /** Mega win (Royal Flush, Grand Prize Unlock, Benevolence Family Finale) — full casino spectacle! */

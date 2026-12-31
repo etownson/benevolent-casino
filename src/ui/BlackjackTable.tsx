@@ -29,7 +29,7 @@ import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
 import useHotkeys from './useHotkeys';
-import { sfx } from './sfx';
+import { preloadVideoPokerAudio, sfx } from './sfx';
 import { fmt } from './persist';
 
 const CHIPS = [1, 5, 10, 25, 50];
@@ -93,6 +93,7 @@ export default function BlackjackTable({
   const countRef = useRef({ counter: new HiLoCounter(), round: -1, fed: new Set<Card>() });
 
   useEffect(() => {
+    preloadVideoPokerAudio();
     return () => {
       if (autoStandTimerRef.current !== null) {
         window.clearTimeout(autoStandTimerRef.current);
@@ -151,17 +152,17 @@ export default function BlackjackTable({
       celebrate('big', 'NATURAL BLACKJACK · 3:1!', `+${fmt(net)} CR`);
     } else if (hasTwentyOneWin && net > 0) {
       if (net >= totalWagered * 2) {
-        sfx.bigWin();
+        sfx.blackjackBigWin();
         celebrate('big', 'SUPER 21 · 2:1!', `+${fmt(net)} CR`);
       } else {
-        sfx.mediumWin();
+        sfx.blackjack21();
         celebrate('medium', '21! PAYS 2 TO 1!', `+${fmt(net)} CR`);
       }
     } else if (net >= totalWagered * 2 && net > 0) {
-      sfx.bigWin();
+      sfx.blackjackBigWin();
       celebrate('big', 'BIG TABLE WIN!', `+${fmt(net)} CR`);
     } else if (net > 0) {
-      sfx.win();
+      sfx.blackjackWin();
       celebrate('small', 'WINNER!', `+${fmt(net)} CR`);
     } else if (net === 0) {
       sfx.push();
