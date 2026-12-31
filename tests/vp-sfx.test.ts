@@ -2,9 +2,10 @@
  * Video Poker 9-step escalating paytable SFX verification.
  *
  * Ensures every paying hand on the Jacks or Better paytable has a distinct,
- * strictly escalating sound reward (duration, metallic coin-drop clangs,
- * scheduled synth richness) and that all Web Audio scheduling parameters are
- * valid (finite, non-negative times, strictly positive exponential targets).
+ * strictly escalating sound reward in both real-sample playback mode
+ * (src/assets/slot-coins.mp3) and synth fallback mode, and that all Web Audio
+ * scheduling parameters are valid (finite, non-negative times, strictly
+ * positive exponential targets).
  */
 import { describe, expect, it } from 'vitest';
 import { JOB_BENEVOLENT, payoutFor } from '../src/core/videopoker/types';
@@ -12,23 +13,24 @@ import {
   VP_PAYTABLE_ORDER,
   getVideoPokerWinMeta,
   isPayingHandRank,
-  scheduleCoinClang,
+  scheduleCoinDrop,
+  scheduleSampledCoinPour,
   scheduleVideoPokerWin,
 } from '../src/ui/vpSfx';
 
 interface ScheduledEvent {
-  kind: 'osc' | 'noise';
+  kind: 'osc' | 'noise' | 'sample';
   start: number;
   stop: number;
+  freq?: number;
 }
 
 /** Minimal mock BaseAudioContext that validates all Web Audio API invariants. */
 function makeMockAudioContext(sampleRate = 44100) {
   const events: ScheduledEvent[] = [];
-  let fmConnections = 0;
   let filterCount = 0;
 
-  function makeParam(initial = 0) {
+  function makeParam(initial = 0, onSet?: (v: number) => void) {
     return {
       value: initial,
       setValueAtTime(v: number, t: number) {
@@ -36,6 +38,7 @@ function makeMockAudioContext(sampleRate = 44100) {
         expect(Number.isFinite(t)).toBe(true);
         expect(t).toBeGreaterThanOrEqual(0);
         this.value = v;
+        onSet?.(v);
         return this;
       },
       linearRampToValueAtTime(v: number, t: number) {
@@ -57,21 +60,25 @@ function makeMockAudioContext(sampleRate = 44100) {
         expect(Number.isFinite(t)).toBe(true);
         return this;
       },
-      __isAudioParam: true,
     };
   }
 
-  function makeNode(extra: Record<string, unknown> = {}) {
+  function makeNode<T extends object>(extra: T): T & { connect: <D>(dest: D) => D } {
     return {
-      connect(dest: unknown) {
-        if (dest && typeof dest === 'object' && '__isAudioParam' in dest) {
-          fmConnections += 1;
-        }
+      connect<D>(dest: D) {
         return dest;
       },
       ...extra,
     };
   }
+
+  const fakeSampleBuf = {
+    numberOfChannels: 1,
+    length: Math.floor(sampleRate * 3.82),
+    duration: 3.82,
+    sampleRate,
+    getChannelData: () => new Float32Array(Math.floor(sampleRate * 3.82)),
+  } as unknown as AudioBuffer;
 
   const ctx = {
     sampleRate,
@@ -80,6 +87,8 @@ function makeMockAudioContext(sampleRate = 44100) {
       return {
         numberOfChannels: channels,
         length,
+        duration: length / sampleRate,
+        sampleRate,
         getChannelData: () => data,
       };
     },
@@ -92,13 +101,16 @@ function makeMockAudioContext(sampleRate = 44100) {
         type: 'lowpass',
         frequency: makeParam(1000),
         Q: makeParam(1),
+        gain: makeParam(0),
       });
     },
     createOscillator() {
-      const rec: ScheduledEvent = { kind: 'osc', start: -1, stop: -1 };
+      const rec: ScheduledEvent = { kind: 'osc', start: -1, stop: -1, freq: 440 };
       return makeNode({
         type: 'sine',
-        frequency: makeParam(440),
+        frequency: makeParam(440, (v) => {
+          rec.freq = v;
+        }),
         start(t = 0) {
           expect(Number.isFinite(t)).toBe(true);
           expect(t).toBeGreaterThanOrEqual(0);
@@ -114,12 +126,19 @@ function makeMockAudioContext(sampleRate = 44100) {
     },
     createBufferSource() {
       const rec: ScheduledEvent = { kind: 'noise', start: -1, stop: -1 };
-      return makeNode({
-        buffer: null,
+      const node = {
+        connect<D>(dest: D) {
+          return dest;
+        },
+        buffer: null as AudioBuffer | null,
         loop: false,
-        start(t = 0) {
+        playbackRate: makeParam(1),
+        start(t = 0, offset?: number, dur?: number) {
           expect(Number.isFinite(t)).toBe(true);
           expect(t).toBeGreaterThanOrEqual(0);
+          if (offset !== undefined) expect(offset).toBeGreaterThanOrEqual(0);
+          if (dur !== undefined) expect(dur).toBeGreaterThan(0);
+          rec.kind = node.buffer === fakeSampleBuf ? 'sample' : 'noise';
           rec.start = t;
           events.push(rec);
         },
@@ -128,15 +147,16 @@ function makeMockAudioContext(sampleRate = 44100) {
           expect(t).toBeGreaterThan(rec.start);
           rec.stop = t;
         },
-      });
+      };
+      return node;
     },
   };
 
   return {
     ctx: ctx as unknown as BaseAudioContext,
-    out: makeNode() as unknown as AudioNode,
+    out: makeNode({}) as unknown as AudioNode,
+    fakeSampleBuf,
     getEvents: () => events,
-    getFmConnections: () => fmConnections,
     getFilterCount: () => filterCount,
   };
 }
@@ -160,26 +180,25 @@ describe('video poker 9-step escalating paytable SFX', () => {
     }
   });
 
-  it('strictly escalates duration, coin drops, coin gain, and scheduled audio density on every step', () => {
+  it('strictly escalates duration, coin pour length, sample gain, and scheduled span with real sample buffer', () => {
     const measured = VP_PAYTABLE_ORDER.map((rank) => {
       const mock = makeMockAudioContext();
       const t0 = 1.5;
-      const meta = scheduleVideoPokerWin(mock.ctx, mock.out, rank, t0);
+      const meta = scheduleVideoPokerWin(mock.ctx, mock.out, rank, t0, mock.fakeSampleBuf);
       const events = mock.getEvents();
+      const sampleEvents = events.filter((e) => e.kind === 'sample');
       const oscCount = events.filter((e) => e.kind === 'osc').length;
-      const noiseCount = events.filter((e) => e.kind === 'noise').length;
       const maxStop = Math.max(...events.map((e) => e.stop));
       const minStart = Math.min(...events.map((e) => e.start));
 
       expect(minStart).toBeGreaterThanOrEqual(t0);
-      expect(mock.getFmConnections()).toBeGreaterThanOrEqual(meta.coinDrops);
-      expect(noiseCount).toBeGreaterThanOrEqual(meta.coinDrops);
+      expect(sampleEvents.length).toBeGreaterThanOrEqual(1);
 
       return {
         rank,
         meta,
         oscCount,
-        noiseCount,
+        sampleCount: sampleEvents.length,
         spanSec: maxStop - t0,
       };
     });
@@ -189,36 +208,59 @@ describe('video poker 9-step escalating paytable SFX', () => {
       const cur = measured[i];
 
       expect(cur.meta.durationSec).toBeGreaterThan(prev.meta.durationSec);
+      expect(cur.meta.coinDurSec).toBeGreaterThan(prev.meta.coinDurSec);
       expect(cur.meta.coinDrops).toBeGreaterThan(prev.meta.coinDrops);
-      expect(cur.meta.coinGain).toBeGreaterThan(prev.meta.coinGain);
+      expect(cur.meta.sampleGain).toBeGreaterThan(prev.meta.sampleGain);
       expect(cur.meta.duckMs).toBeGreaterThanOrEqual(prev.meta.duckMs);
       expect(cur.spanSec).toBeGreaterThan(prev.spanSec);
       expect(cur.oscCount).toBeGreaterThan(prev.oscCount);
-      expect(cur.noiseCount).toBeGreaterThan(prev.noiseCount);
+    }
+
+    // Royal Flush layers an extended pour + second hopper stream at climax
+    expect(measured[measured.length - 1].sampleCount).toBeGreaterThanOrEqual(3);
+  });
+
+  it('also strictly escalates cleanly in synth fallback mode before the sample finishes decoding', () => {
+    const measured = VP_PAYTABLE_ORDER.map((rank) => {
+      const mock = makeMockAudioContext();
+      const t0 = 1.0;
+      const meta = scheduleVideoPokerWin(mock.ctx, mock.out, rank, t0, null);
+      const events = mock.getEvents();
+      const maxStop = Math.max(...events.map((e) => e.stop));
+      return {
+        meta,
+        oscCount: events.filter((e) => e.kind === 'osc').length,
+        noiseCount: events.filter((e) => e.kind === 'noise').length,
+        spanSec: maxStop - t0,
+      };
+    });
+
+    for (let i = 1; i < measured.length; i++) {
+      expect(measured[i].spanSec).toBeGreaterThan(measured[i - 1].spanSec);
+      expect(measured[i].oscCount).toBeGreaterThan(measured[i - 1].oscCount);
+      expect(measured[i].noiseCount).toBeGreaterThan(measured[i - 1].noiseCount);
     }
   });
 
-  it('synthesizes metallic coin-drop clangs with strike transient, FM tray clang, disc ring, and optional bounce', () => {
-    const single = makeMockAudioContext();
-    scheduleCoinClang(single.ctx, single.out, 0.5, { bounce: false });
+  it('handles short, medium, full, and extended sampled coin pours without invalid offsets', () => {
+    for (const durSec of [0.45, 1.4, 3.6, 4.5]) {
+      const mock = makeMockAudioContext();
+      scheduleSampledCoinPour(mock.ctx, mock.out, mock.fakeSampleBuf, {
+        start: 0.2,
+        durSec,
+        gain: 1.0,
+        doubleHopperAt: durSec > 3.5 ? 1.5 : undefined,
+      });
+      const samples = mock.getEvents().filter((e) => e.kind === 'sample');
+      expect(samples.length).toBeGreaterThanOrEqual(1);
+      expect(mock.getFilterCount()).toBe(2); // highpass + highshelf conditioning
+    }
 
-    const bounced = makeMockAudioContext();
-    scheduleCoinClang(bounced.ctx, bounced.out, 0.5, { bounce: true });
-
-    // Single coin: 1 noise strike + FM pair (2 osc) + tray body (1 osc) + 3 coin-disc modes = 6 osc
-    expect(single.getEvents().filter((e) => e.kind === 'noise')).toHaveLength(1);
-    expect(single.getEvents().filter((e) => e.kind === 'osc')).toHaveLength(6);
-    expect(single.getFmConnections()).toBe(1);
-    expect(single.getFilterCount()).toBe(2); // strike bandpass + tray highpass
-
-    // With bounce: doubles the impact + clang + disc ring with a delayed second strike
-    expect(bounced.getEvents().filter((e) => e.kind === 'noise')).toHaveLength(2);
-    expect(bounced.getEvents().filter((e) => e.kind === 'osc')).toHaveLength(12);
-    expect(bounced.getFmConnections()).toBe(2);
-    const bounceStarts = bounced
-      .getEvents()
-      .filter((e) => e.kind === 'noise')
-      .map((e) => e.start);
-    expect(bounceStarts[1]).toBeGreaterThan(bounceStarts[0] + 0.03);
+    // Fallback coin drop stays clean & high-register
+    const fallback = makeMockAudioContext();
+    scheduleCoinDrop(fallback.ctx, fallback.out, 0.5, { clatter: false, settleBounce: false });
+    const oscs = fallback.getEvents().filter((e) => e.kind === 'osc');
+    expect(oscs).toHaveLength(5);
+    for (const o of oscs) expect(o.freq).toBeGreaterThan(2500);
   });
 });

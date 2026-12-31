@@ -7,7 +7,7 @@
  * Includes glowing CRT paytable matrix, attract-mode Royal Flush, digital LED
  * credit meters, touchscreen + physical 5-button HOLD deck, and 1/2/5 CR denom.
  */
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { mulberry32 } from '../core/rng';
 import { HandRank, JOB_BENEVOLENT, payoutFor } from '../core/videopoker/types';
 import {
@@ -24,7 +24,7 @@ import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
 import useHotkeys from './useHotkeys';
 import { duckMusic } from './music';
-import { sfx } from './sfx';
+import { preloadVideoPokerAudio, sfx } from './sfx';
 import { fmt } from './persist';
 
 const TABLE = JOB_BENEVOLENT;
@@ -82,6 +82,10 @@ export default function VideoPoker({
 
   const st = stRef.current;
   const rerender = () => setTick((t) => t + 1);
+
+  useEffect(() => {
+    preloadVideoPokerAudio();
+  }, []);
   const effectiveCoins = Math.min(coins, Math.max(1, Math.floor(bankroll / denom)));
   const currentBet = coins * denom;
 

@@ -1,23 +1,27 @@
 /**
- * Video Poker 9-tier escalating win audio — pure Web Audio API synthesis.
+ * Video Poker 9-tier escalating win audio — Web Audio API + CC0 real slot coin sample.
  *
  * Every paying step on the Jacks or Better paytable gets its own distinct,
- * progressively grander musical reward paired with physically inspired
- * metallic coin-drop clangs (FM steel-tray impact + resonant steel plate ring
- * + inharmonic silver-coin disc partials + crisp strike transient + tray bounce):
+ * progressively grander musical reward paired with real recorded metal coins
+ * dispensing out of an old-style casino slot machine hopper
+ * (src/assets/slot-coins.mp3 — Freesound #361346 "slot machine payout.wav" by
+ * jack126guy, CC0 / Public Domain), cleanly high-pass filtered, spliced with
+ * natural settling coin tails, and layered up to a double-hopper avalanche on
+ * the top jackpots:
  *
- *   1. pairJacksOrBetter (1×)   — tidy 2-note chime + 2 crisp coin clangs
- *   2. twoPair           (3×)   — bouncy 2+2 motif + 5 coin clangs
- *   3. threeKind         (4×)   — 3-beat pickup + chord + warm brass + 9 clangs
- *   4. straight          (5×)   — 7-note rising scale run + brass 6/9 + 13 clangs
- *   5. flush             (9×)   — gleaming arpeggio wave + chord bloom + 18 clangs
- *   6. fullHouse         (12×)  — 3+2 Vegas horn fanfare + bell cascade + 25 clangs
- *   7. fourKind          (25×)  — 4 power-brass hits + soaring fanfare + 34 clangs
- *   8. straightFlush     (50×)  — rocket sweep + 2-phrase showband + 44 clangs
- *   9. royalFlush        (800×) — royal trumpet call + C→D key lift + 60 clangs
+ *   1. pairJacksOrBetter (1×)   — tidy 2-note chime + ~0.46s real coin burst
+ *   2. twoPair           (3×)   — bouncy 2+2 motif + ~0.82s real coin pour
+ *   3. threeKind         (4×)   — 3-beat pickup + warm brass + ~1.15s coin pour
+ *   4. straight          (5×)   — 7-note rising scale run + ~1.50s coin pour
+ *   5. flush             (9×)   — gleaming arpeggio wave + ~1.95s coin pour
+ *   6. fullHouse         (12×)  — 3+2 Vegas horn fanfare + ~2.45s coin pour
+ *   7. fourKind          (25×)  — 4 power-brass hits + soaring fanfare + ~3.00s pour
+ *   8. straightFlush     (50×)  — rocket sweep + 2-phrase showband + ~3.60s pour
+ *   9. royalFlush        (800×) — royal trumpet call + C→D key lift + ~4.45s avalanche
  *
- * Accepts any BaseAudioContext (live AudioContext or OfflineAudioContext) so
- * the exact production Web Audio graph can be auditioned and tested offline.
+ * Accepts any BaseAudioContext (live AudioContext or OfflineAudioContext) and
+ * an optional decoded AudioBuffer (falling back to lightweight synthesized coin
+ * ticks only if the sample has not finished decoding yet).
  */
 import { HandRank } from '../core/videopoker/types';
 
@@ -29,9 +33,13 @@ export interface VideoPokerWinMeta {
   label: string;
   /** Approximate audible duration in seconds (including ringing tails). */
   durationSec: number;
-  /** Number of metallic coin drops scheduled in the payout cascade. */
+  /** Duration of the real coin-dispenser payout stream in seconds. */
+  coinDurSec: number;
+  /** Number of logical dispensed coins (used by synth fallback & tests). */
   coinDrops: number;
-  /** Base loudness of coin clangs (scales smoothly upward across steps). */
+  /** Playback gain scalar for the real coin-dispenser sample. */
+  sampleGain: number;
+  /** Base loudness scalar for synth fallback coins. */
   coinGain: number;
   /** Recommended background-music ducking duration in ms (0 = no duck). */
   duckMs: number;
@@ -55,82 +63,100 @@ export const VP_WIN_META: Record<PayingHandRank, VideoPokerWinMeta> = {
     rank: 'pairJacksOrBetter',
     step: 1,
     label: 'Jacks or Better',
-    durationSec: 0.54,
-    coinDrops: 2,
-    coinGain: 0.115,
+    durationSec: 0.58,
+    coinDurSec: 0.46,
+    coinDrops: 3,
+    sampleGain: 0.94,
+    coinGain: 0.175,
     duckMs: 0,
   },
   twoPair: {
     rank: 'twoPair',
     step: 2,
     label: 'Two Pair',
-    durationSec: 0.86,
-    coinDrops: 5,
-    coinGain: 0.132,
+    durationSec: 0.96,
+    coinDurSec: 0.82,
+    coinDrops: 6,
+    sampleGain: 1.02,
+    coinGain: 0.188,
     duckMs: 0,
   },
   threeKind: {
     rank: 'threeKind',
     step: 3,
     label: 'Three of a Kind',
-    durationSec: 1.16,
-    coinDrops: 9,
-    coinGain: 0.148,
+    durationSec: 1.32,
+    coinDurSec: 1.15,
+    coinDrops: 10,
+    sampleGain: 1.08,
+    coinGain: 0.2,
     duckMs: 0,
   },
   straight: {
     rank: 'straight',
     step: 4,
     label: 'Straight',
-    durationSec: 1.48,
-    coinDrops: 13,
-    coinGain: 0.162,
-    duckMs: 950,
+    durationSec: 1.7,
+    coinDurSec: 1.5,
+    coinDrops: 14,
+    sampleGain: 1.14,
+    coinGain: 0.212,
+    duckMs: 1050,
   },
   flush: {
     rank: 'flush',
     step: 5,
     label: 'Flush',
-    durationSec: 1.84,
-    coinDrops: 18,
-    coinGain: 0.176,
-    duckMs: 1550,
+    durationSec: 2.18,
+    coinDurSec: 1.95,
+    coinDrops: 19,
+    sampleGain: 1.2,
+    coinGain: 0.224,
+    duckMs: 1800,
   },
   fullHouse: {
     rank: 'fullHouse',
     step: 6,
     label: 'Full House',
-    durationSec: 2.24,
+    durationSec: 2.7,
+    coinDurSec: 2.45,
     coinDrops: 25,
-    coinGain: 0.19,
-    duckMs: 2100,
+    sampleGain: 1.26,
+    coinGain: 0.236,
+    duckMs: 2350,
   },
   fourKind: {
     rank: 'fourKind',
     step: 7,
     label: 'Four of a Kind',
-    durationSec: 2.68,
-    coinDrops: 34,
-    coinGain: 0.205,
-    duckMs: 2650,
+    durationSec: 3.26,
+    coinDurSec: 3.0,
+    coinDrops: 33,
+    sampleGain: 1.34,
+    coinGain: 0.248,
+    duckMs: 3000,
   },
   straightFlush: {
     rank: 'straightFlush',
     step: 8,
     label: 'Straight Flush',
-    durationSec: 3.2,
-    coinDrops: 44,
-    coinGain: 0.22,
-    duckMs: 3200,
+    durationSec: 3.88,
+    coinDurSec: 3.6,
+    coinDrops: 42,
+    sampleGain: 1.42,
+    coinGain: 0.26,
+    duckMs: 3650,
   },
   royalFlush: {
     rank: 'royalFlush',
     step: 9,
     label: 'Royal Flush',
-    durationSec: 3.98,
-    coinDrops: 60,
-    coinGain: 0.238,
-    duckMs: 4000,
+    durationSec: 4.72,
+    coinDurSec: 4.45,
+    coinDrops: 54,
+    sampleGain: 1.52,
+    coinGain: 0.275,
+    duckMs: 4550,
   },
 };
 
@@ -148,7 +174,7 @@ function midi(note: number): number {
   return 440 * Math.pow(2, (note - 69) / 12);
 }
 
-/** Deterministic pseudo-random number in [0, 1) for realistic coin jitter. */
+/** Deterministic pseudo-random number in [0, 1) for realistic fallback coin jitter. */
 function hash01(seed: number): number {
   let x = (seed * 1664525 + 1013904223) >>> 0;
   x ^= x >>> 16;
@@ -165,7 +191,6 @@ function getNoiseBuffer(c: BaseAudioContext): AudioBuffer {
   const len = Math.max(1, Math.floor(c.sampleRate * 0.5));
   const buf = c.createBuffer(1, len, c.sampleRate);
   const data = buf.getChannelData(0);
-  // Deterministic white noise so offline renders and tests are reproducible.
   let s = 0x12345678;
   for (let i = 0; i < len; i++) {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
@@ -175,239 +200,303 @@ function getNoiseBuffer(c: BaseAudioContext): AudioBuffer {
   return buf;
 }
 
-// --- Physical metallic coin-drop CLANG synthesis ----------------------------
+// --- Real Recorded Slot-Machine Coin-Dispenser Playback ---------------------
 
-interface CoinClangOpts {
-  /** Pitch multiplier (~0.82..1.18). Lower = heavier bare-steel tray clang. */
-  pitchScale?: number;
-  /** Peak loudness scalar. */
-  gain?: number;
-  /** Weight of the chunky steel-tray clang vs bright coin-disc ring (0.4..1.35). */
-  trayWeight?: number;
-  /** Include a short physical secondary tray bounce ~44ms after landing. */
-  bounce?: boolean;
-  /** Ring decay scale (1.0 = normal, >1 = heavier sustaining clang). */
-  ringScale?: number;
+interface SampledCoinPourOpts {
+  start: number;
+  durSec: number;
+  gain: number;
+  /** Playback rate tweak (e.g. 1.03 for brisk small burst, 1.0 for rich full pour). */
+  rate?: number;
+  /** Add a subtle second overlapping hopper stream at climax (Straight Flush / Royal). */
+  doubleHopperAt?: number;
 }
 
 /**
- * Authentic metallic coin dropping into a stainless-steel casino payout tray:
- *   1. Hard metal-on-metal impact transient (sharp bandpass click ~4.2 kHz).
- *   2. Resonant stainless-steel tray CLANG: irrational FM pair (C:M = 1 : 1.385
- *      around 1.48 kHz) with high impact modulation depth that blooms with
- *      crunchy metallic sidebands and settles into a clear steel ring, paired
- *      with an inharmonic upper tray body mode (~2.63 kHz).
- *   3. Circular silver/brass coin-disc RING: three Bessel-inspired plate modes
- *      (1 : 1.472 : 2.082 around 3.18 kHz) giving bright coin shimmer.
- *   4. Optional physical secondary tray bounce (~44ms later).
+ * Clean, conditioned audio path for real recorded slot-machine coin payouts:
+ *   - Highpass @ 280 Hz trims low casino room hum while keeping full metal weight.
+ *   - Subtle high-shelf @ 3.6 kHz (+1.5 dB) keeps silver coin clinks crisp over brass.
  */
-export function scheduleCoinClang(
+function makeCoinSampleBus(c: BaseAudioContext, out: AudioNode): AudioNode {
+  const hp = c.createBiquadFilter();
+  hp.type = 'highpass';
+  hp.frequency.value = 280;
+  hp.Q.value = 0.7;
+
+  const shelf = c.createBiquadFilter();
+  shelf.type = 'highshelf';
+  shelf.frequency.value = 3600;
+  shelf.gain.value = 1.6;
+
+  hp.connect(shelf).connect(out);
+  return hp;
+}
+
+/** Play a windowed slice of a decoded AudioBuffer with click-free fade in/out. */
+function playBufferSlice(
+  c: BaseAudioContext,
+  out: AudioNode,
+  buf: AudioBuffer,
+  when: number,
+  offset: number,
+  dur: number,
+  gain: number,
+  rate = 1.0,
+  fadeIn = 0.014,
+  fadeOut = 0.055,
+): void {
+  const safeOffset = Math.max(0, Math.min(buf.duration - 0.05, offset));
+  const maxPlayable = Math.max(0.04, (buf.duration - safeOffset) / rate);
+  const playDur = Math.min(Math.max(0.04, dur), maxPlayable);
+
+  const src = c.createBufferSource();
+  src.buffer = buf;
+  src.playbackRate.setValueAtTime(rate, when);
+
+  const env = c.createGain();
+  const fi = Math.min(fadeIn, playDur * 0.35);
+  const fo = Math.min(fadeOut, playDur * 0.45);
+  const peak = Math.max(0.001, gain);
+
+  env.gain.setValueAtTime(0.0001, when);
+  env.gain.linearRampToValueAtTime(peak, when + fi);
+  env.gain.setValueAtTime(peak, when + Math.max(fi + 0.005, playDur - fo));
+  env.gain.exponentialRampToValueAtTime(0.0001, when + playDur);
+
+  src.connect(env).connect(out);
+  src.start(when, safeOffset, playDur * rate + 0.02);
+  src.stop(when + playDur + 0.03);
+}
+
+/**
+ * Plays the real CC0 slot-machine coin-dispensing recording (`slot-coins.mp3`)
+ * tailored cleanly to the requested duration:
+ *   - Very short wins (< 0.6s): plays the crisp natural ending tail of the
+ *     recording (~3–4 real metal coins dropping and coming to a stop).
+ *   - Medium wins (0.6s .. ~3.7s): plays from the start of the real coin pour
+ *     and crossfades smoothly into the real natural ending tail (~0.52s) so the
+ *     hopper always stops organically with real settling coins.
+ *   - Epic wins (> 3.7s, e.g. Royal Flush): seamlessly extends the mid-stream
+ *     pour into the full natural ending tail, plus an optional slightly
+ *     pitch-shifted second hopper stream during the jackpot climax!
+ */
+export function scheduleSampledCoinPour(
+  c: BaseAudioContext,
+  out: AudioNode,
+  buf: AudioBuffer,
+  opts: SampledCoinPourOpts,
+): void {
+  const { start, durSec, gain, rate = 1.0, doubleHopperAt } = opts;
+  const bus = makeCoinSampleBus(c, out);
+  const totalBufDur = buf.duration / rate;
+  const tailLen = Math.min(0.52, totalBufDur * 0.3);
+  const tailOffset = Math.max(0, buf.duration - tailLen * rate);
+
+  if (durSec <= tailLen + 0.06) {
+    // Short crisp burst (e.g. Jacks or Better): use the natural final ~3-4 settling coins
+    const sliceOffset = Math.max(0, buf.duration - durSec * rate);
+    playBufferSlice(c, bus, buf, start, sliceOffset, durSec, gain, rate, 0.01, 0.08);
+    return;
+  }
+
+  if (durSec <= totalBufDur - 0.08) {
+    // Medium/big win: crisp start of real pour crossfaded cleanly into the natural settling tail
+    const xfade = 0.06;
+    const bodyDur = Math.max(0.15, durSec - tailLen + xfade);
+    playBufferSlice(c, bus, buf, start, 0, bodyDur, gain, rate, 0.012, xfade);
+    playBufferSlice(
+      c,
+      bus,
+      buf,
+      start + bodyDur - xfade,
+      tailOffset,
+      tailLen,
+      gain * 0.96,
+      rate,
+      xfade,
+      0.09,
+    );
+  } else if (durSec <= totalBufDur + 0.15) {
+    // Full straight-through pour (Straight Flush)
+    playBufferSlice(c, bus, buf, start, 0, totalBufDur, gain, rate, 0.012, 0.09);
+  } else {
+    // Extended jackpot avalanche (Royal Flush): seamless 2-part pour into full natural tail
+    const xfade = 0.12;
+    const part1Dur = Math.min(2.35, totalBufDur * 0.65);
+    const remaining = Math.max(0.6, durSec - part1Dur + xfade);
+    const part2Offset = Math.max(0.25, buf.duration - remaining * rate);
+
+    playBufferSlice(c, bus, buf, start, 0, part1Dur, gain, rate, 0.014, xfade);
+    playBufferSlice(
+      c,
+      bus,
+      buf,
+      start + part1Dur - xfade,
+      part2Offset,
+      remaining,
+      gain * 1.06,
+      rate,
+      xfade,
+      0.11,
+    );
+  }
+
+  // Optional subtle second roaring coin hopper layered during huge jackpot climaxes
+  if (doubleHopperAt !== undefined && doubleHopperAt < durSec - 0.35) {
+    const dblStart = start + doubleHopperAt;
+    const dblDur = Math.max(0.35, durSec - doubleHopperAt - 0.32);
+    playBufferSlice(c, bus, buf, dblStart, 0.62, dblDur, gain * 0.42, rate * 1.045, 0.09, 0.22);
+  }
+}
+
+// --- Lightweight Synth Fallback (used only before sample finishes decoding) -
+
+export interface CoinDropOpts {
+  pitchScale?: number;
+  gain?: number;
+  bareTray?: boolean;
+  clatter?: boolean;
+  settleBounce?: boolean;
+  seed?: number;
+}
+
+function scheduleCoinTick(
   c: BaseAudioContext,
   out: AudioNode,
   t: number,
-  opts: CoinClangOpts = {},
+  pitch: number,
+  gain: number,
+  decayScale: number,
+  bareTray: boolean,
+  includeEdgeSpark: boolean,
 ): void {
-  const pitch = opts.pitchScale ?? 1.0;
-  const gain = Math.max(0.001, opts.gain ?? 0.16);
-  const trayWeight = opts.trayWeight ?? 1.0;
-  const ringScale = opts.ringScale ?? 1.0;
   const nyquistSafe = c.sampleRate * 0.44;
+  const g = Math.max(0.001, gain);
 
-  // 1. Crisp hard metal-on-metal impact strike transient (~20ms)
-  const strikeSrc = c.createBufferSource();
-  strikeSrc.buffer = getNoiseBuffer(c);
-  const strikeFilter = c.createBiquadFilter();
-  strikeFilter.type = 'bandpass';
-  strikeFilter.frequency.setValueAtTime(Math.min(nyquistSafe, 4350 * pitch), t);
-  strikeFilter.Q.setValueAtTime(1.25, t);
-  const strikeGain = c.createGain();
-  strikeGain.gain.setValueAtTime(0.0001, t);
-  strikeGain.gain.linearRampToValueAtTime(gain * 1.35, t + 0.0007);
-  strikeGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.021);
-  strikeSrc.connect(strikeFilter).connect(strikeGain).connect(out);
-  strikeSrc.start(t);
-  strikeSrc.stop(t + 0.03);
+  const clatSrc = c.createBufferSource();
+  clatSrc.buffer = getNoiseBuffer(c);
+  const clatFlt = c.createBiquadFilter();
+  clatFlt.type = 'bandpass';
+  clatFlt.frequency.setValueAtTime(Math.min(nyquistSafe, 4400 * pitch), t);
+  clatFlt.Q.setValueAtTime(0.85, t);
+  const clatGain = c.createGain();
+  clatGain.gain.setValueAtTime(0.0001, t);
+  clatGain.gain.linearRampToValueAtTime(g * 1.05, t + 0.0004);
+  clatGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.012 * decayScale);
+  clatSrc.connect(clatFlt).connect(clatGain).connect(out);
+  clatSrc.start(t);
+  clatSrc.stop(t + 0.018 * decayScale + 0.008);
 
-  // 2. FM stainless-steel tray CLANG (irrational 1 : 1.385 ratio)
-  const fc = 1480 * pitch;
-  const fm = fc * 1.385;
-  const mod = c.createOscillator();
-  const modGain = c.createGain();
-  const carrier = c.createOscillator();
-  const trayHp = c.createBiquadFilter();
-  const trayEnv = c.createGain();
-
-  mod.type = 'sine';
-  mod.frequency.setValueAtTime(fm, t);
-  // High modulation index on impact creates the unmistakable crunching metallic "CLANG!"
-  modGain.gain.setValueAtTime(fc * 3.1, t);
-  modGain.gain.exponentialRampToValueAtTime(fc * 0.22, t + 0.062 * ringScale);
-
-  carrier.type = 'sine';
-  carrier.frequency.setValueAtTime(fc, t);
-
-  trayHp.type = 'highpass';
-  trayHp.frequency.setValueAtTime(680, t);
-
-  const trayDur = 0.165 * ringScale;
-  trayEnv.gain.setValueAtTime(0.0001, t);
-  trayEnv.gain.linearRampToValueAtTime(gain * 0.88 * trayWeight, t + 0.001);
-  trayEnv.gain.exponentialRampToValueAtTime(gain * 0.26 * trayWeight, t + 0.038 * ringScale);
-  trayEnv.gain.exponentialRampToValueAtTime(0.0001, t + trayDur);
-
-  mod.connect(modGain).connect(carrier.frequency);
-  carrier.connect(trayHp).connect(trayEnv).connect(out);
-
-  mod.start(t);
-  carrier.start(t);
-  mod.stop(t + trayDur + 0.03);
-  carrier.stop(t + trayDur + 0.03);
-
-  // 2b. Second inharmonic steel tray mode (1.78x fc) — metallic plate beating!
-  const trayBodyFreq = fc * 1.78;
-  if (trayBodyFreq < nyquistSafe) {
-    const tbOsc = c.createOscillator();
-    const tbEnv = c.createGain();
-    const tbDur = 0.13 * ringScale;
-    tbOsc.type = 'triangle';
-    tbOsc.frequency.setValueAtTime(trayBodyFreq, t);
-    tbEnv.gain.setValueAtTime(0.0001, t);
-    tbEnv.gain.linearRampToValueAtTime(gain * 0.42 * trayWeight, t + 0.001);
-    tbEnv.gain.exponentialRampToValueAtTime(0.0001, t + tbDur);
-    tbOsc.connect(tbEnv).connect(out);
-    tbOsc.start(t);
-    tbOsc.stop(t + tbDur + 0.025);
+  if (includeEdgeSpark) {
+    const sparkSrc = c.createBufferSource();
+    sparkSrc.buffer = getNoiseBuffer(c);
+    const sparkFlt = c.createBiquadFilter();
+    sparkFlt.type = 'highpass';
+    sparkFlt.frequency.setValueAtTime(Math.min(nyquistSafe, 7200), t);
+    const sparkGain = c.createGain();
+    sparkGain.gain.setValueAtTime(0.0001, t);
+    sparkGain.gain.linearRampToValueAtTime(g * 0.65, t + 0.0003);
+    sparkGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.0065);
+    sparkSrc.connect(sparkFlt).connect(sparkGain).connect(out);
+    sparkSrc.start(t);
+    sparkSrc.stop(t + 0.014);
   }
 
-  // 3. Inharmonic spinning coin-disc RING (3 Bessel-inspired modes: 1 : 1.472 : 2.082)
-  const coinModes: Array<[number, number, number]> = [
-    [3180 * pitch, 0.56, 0.175 * ringScale],
-    [4680 * pitch, 0.38, 0.125 * ringScale],
-    [6620 * pitch, 0.22, 0.078 * ringScale],
+  const modes: Array<[number, number, number]> = [
+    [2980 * pitch, 0.44, 0.056 * decayScale],
+    [3420 * pitch, 0.34, 0.048 * decayScale],
+    [4860 * pitch, 0.42, 0.04 * decayScale],
+    [6740 * pitch, 0.28, 0.028 * decayScale],
+    [8920 * pitch, 0.16, 0.018 * decayScale],
   ];
-  for (const [freq, amp, dur] of coinModes) {
+  if (bareTray) {
+    modes.push([2180 * pitch, 0.15, 0.048 * decayScale]);
+  }
+  for (const [freq, amp, dur] of modes) {
     if (freq >= nyquistSafe) continue;
     const osc = c.createOscillator();
     const env = c.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(freq, t);
     env.gain.setValueAtTime(0.0001, t);
-    env.gain.linearRampToValueAtTime(Math.max(0.0002, gain * amp), t + 0.0009);
+    env.gain.linearRampToValueAtTime(Math.max(0.0002, g * amp), t + 0.00045);
     env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     osc.connect(env).connect(out);
     osc.start(t);
-    osc.stop(t + dur + 0.025);
-  }
-
-  // 4. Optional physical tray bounce (coin hops and strikes steel a second time)
-  if (opts.bounce) {
-    const bounceAt = t + 0.046;
-    scheduleCoinClang(c, out, bounceAt, {
-      pitchScale: pitch * 1.075,
-      gain: gain * 0.44,
-      trayWeight: trayWeight * 0.68,
-      bounce: false,
-      ringScale: 0.74,
-    });
+    osc.stop(t + dur + 0.018);
   }
 }
 
-interface CoinCascadeOpts {
-  count: number;
-  start: number;
-  end: number;
-  gain: number;
-  seed: number;
-  /** Number of final coins that slow down slightly and bounce in the tray. */
-  trailingBounces?: number;
-  /** Initial heavy-steel tray bias (first coins slam onto bare metal tray). */
-  heavyStart?: boolean;
-  /** Optional swell point [0..1] where coin volume & steel clang accent surge. */
-  surgeAt?: number;
-}
-
-/** Schedules a realistic cascading stream of coins pouring from a hopper chute. */
-function scheduleCoinCascade(
+export function scheduleCoinDrop(
   c: BaseAudioContext,
   out: AudioNode,
-  opts: CoinCascadeOpts,
+  t: number,
+  opts: CoinDropOpts = {},
 ): void {
-  const {
-    count,
-    start,
-    end,
-    gain,
-    seed,
-    trailingBounces = 1,
-    heavyStart = true,
-    surgeAt,
-  } = opts;
+  const pitch = opts.pitchScale ?? 1.0;
+  const gain = Math.max(0.001, opts.gain ?? 0.18);
+  const bareTray = opts.bareTray ?? false;
+  const clatter = opts.clatter ?? true;
+  const settleBounce = opts.settleBounce ?? false;
+  const seed = opts.seed ?? 1;
+
+  scheduleCoinTick(c, out, t, pitch, gain, bareTray ? 1.28 : 0.98, bareTray, true);
+  if (clatter) {
+    const dt1 = 0.018 + hash01(seed * 31 + 7) * 0.01;
+    const p1 = pitch * (1.04 + hash01(seed * 31 + 11) * 0.1);
+    scheduleCoinTick(c, out, t + dt1, p1, gain * 0.48, 0.72, false, false);
+  }
+  if (settleBounce) {
+    const dt2 = 0.044 + hash01(seed * 31 + 19) * 0.014;
+    const p2 = pitch * (0.96 + hash01(seed * 31 + 23) * 0.18);
+    scheduleCoinTick(c, out, t + dt2, p2, gain * 0.3, 0.58, false, false);
+  }
+}
+
+function scheduleCoinDispenserFallback(
+  c: BaseAudioContext,
+  out: AudioNode,
+  count: number,
+  start: number,
+  stepSec: number,
+  gain: number,
+  seed: number,
+  trailingCoins = 1,
+): void {
   if (count <= 0) return;
-
-  const mainCount = Math.max(1, count - trailingBounces);
-  const span = Math.max(0.05, end - start);
-
+  const mainCount = Math.max(1, count - trailingCoins);
+  let cursor = start;
   for (let i = 0; i < count; i++) {
-    const r1 = hash01(seed * 97 + i * 13 + 1);
-    const r2 = hash01(seed * 97 + i * 13 + 2);
-    const r3 = hash01(seed * 97 + i * 13 + 3);
-
+    const r1 = hash01(seed * 97 + i * 17 + 1);
+    const r2 = hash01(seed * 97 + i * 17 + 2);
+    const r3 = hash01(seed * 97 + i * 17 + 3);
+    const isBare = i < Math.min(2, count);
+    const isTrailer = i >= mainCount;
     let at: number;
-    let isTrailer = false;
-
-    if (i < mainCount) {
-      const frac = mainCount === 1 ? 0 : i / Math.max(1, mainCount - 1);
-      // Slight acceleration as coins tumble down the payout chute
-      const curved = count >= 8 ? Math.pow(frac, 0.93) : frac;
-      const jitter = count >= 4 ? (r1 - 0.5) * Math.min(0.017, (span / mainCount) * 0.3) : 0;
-      at = Math.max(start, start + curved * (span * (trailingBounces > 0 ? 0.87 : 1)) + jitter);
+    if (i === 0) {
+      at = start;
+    } else if (!isTrailer) {
+      const jitter = (r1 - 0.5) * Math.min(0.014, stepSec * 0.22);
+      cursor += stepSec;
+      at = Math.max(start, cursor + jitter);
     } else {
-      isTrailer = true;
       const ti = i - mainCount;
-      // Trailing stray coins land with charming wider spacing after the rush
-      const tailStart = start + span * 0.91;
-      at = tailStart + ti * (0.105 + r1 * 0.035);
+      cursor += stepSec * (1.38 + ti * 0.34 + r1 * 0.2);
+      at = cursor;
     }
-
-    // First coins hit bare steel tray; periodic heavy tray accents cut through dense showers
-    const bareTray = heavyStart && i < Math.min(3, count);
-    const heavyAccent = !bareTray && !isTrailer && i % 4 === 0;
-    const surgeBoost = surgeAt !== undefined && i / count >= surgeAt ? 1.16 : 1.0;
-
-    const pitchBase = bareTray
-      ? 0.85 + r2 * 0.09 // heavy bare-steel tray CLANG
-      : heavyAccent
-        ? 0.84 + r2 * 0.1 // accented steel-tray CLANG amidst shower
-        : isTrailer
-          ? 0.96 + r2 * 0.14 // crisp stray settling coin
-          : 1.02 + r2 * 0.16; // bright coin-on-coin silver clatter
-
-    const trayWeight = bareTray
-      ? 1.28
-      : heavyAccent
-        ? 1.22
-        : isTrailer
-          ? 1.08
-          : 0.72 + r3 * 0.25;
-
-    const coinGain =
-      gain *
-      surgeBoost *
-      (bareTray ? 1.14 : heavyAccent ? 1.08 : isTrailer ? 0.92 : 0.82 + r3 * 0.26);
-
-    scheduleCoinClang(c, out, at, {
-      pitchScale: pitchBase,
-      gain: coinGain,
-      trayWeight,
-      bounce: isTrailer || count <= 2,
-      ringScale: bareTray || isTrailer ? 1.18 : heavyAccent ? 1.1 : 0.9 + r2 * 0.2,
+    scheduleCoinDrop(c, out, at, {
+      pitchScale: isBare ? 0.94 + r2 * 0.08 : 0.91 + r2 * 0.21,
+      gain: gain * (isTrailer ? 0.92 : 0.86 + r3 * 0.24),
+      bareTray: isBare,
+      clatter: true,
+      settleBounce: isTrailer || isBare || count <= 3,
+      seed: seed * 100 + i,
     });
   }
 }
 
 // --- Musical / Arcade Reward Voices -----------------------------------------
 
-/** Crisp arcade casino chime / bell (triangle fundamental + 2x & 3x sparkle). */
 function chime(
   c: BaseAudioContext,
   out: AudioNode,
@@ -428,7 +517,6 @@ function chime(
   o1.start(t);
   o1.stop(t + dur + 0.04);
 
-  // Sparkling octave overtone
   if (f * 2 < c.sampleRate * 0.44) {
     const o2 = c.createOscillator();
     const g2 = c.createGain();
@@ -442,7 +530,6 @@ function chime(
     o2.stop(t + dur * 0.7 + 0.03);
   }
 
-  // Subtle 3rd harmonic bell ping
   if (f * 3 < c.sampleRate * 0.44) {
     const o3 = c.createOscillator();
     const g3 = c.createGain();
@@ -457,11 +544,6 @@ function chime(
   }
 }
 
-/**
- * Warm, punchy Vegas horn / synth-brass with carved lowpass filter envelope
- * so rich big-band chords sound full and exciting while leaving clean top-end
- * headroom for metallic coin-drop clangs to shine through!
- */
 function brass(
   c: BaseAudioContext,
   out: AudioNode,
@@ -480,21 +562,19 @@ function brass(
   o1.type = 'sawtooth';
   o2.type = 'sawtooth';
   o1.frequency.setValueAtTime(f, t);
-  // Subtle detuned unison chorus for big brass sheen
   o2.frequency.setValueAtTime(f * 1.004, t);
 
   flt.type = 'lowpass';
-  // Keep brass peak warm (~1.0-2.9 kHz) so 3-6 kHz coin clangs sparkle effortlessly on top
-  const peakCut = Math.min(2950, Math.max(980, f * 3.4 * bright));
-  const settleCut = Math.min(1650, Math.max(620, f * 1.45));
-  flt.frequency.setValueAtTime(Math.max(460, f * 1.2), t);
+  const peakCut = Math.min(2450, Math.max(880, f * 2.95 * bright));
+  const settleCut = Math.min(1400, Math.max(540, f * 1.32));
+  flt.frequency.setValueAtTime(Math.max(420, f * 1.15), t);
   flt.frequency.exponentialRampToValueAtTime(peakCut, t + Math.min(0.028, dur * 0.25));
   flt.frequency.exponentialRampToValueAtTime(settleCut, t + dur);
-  flt.Q.setValueAtTime(1.15, t);
+  flt.Q.setValueAtTime(1.1, t);
 
   env.gain.setValueAtTime(0.0001, t);
   env.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t + 0.009);
-  env.gain.setValueAtTime(Math.max(0.0002, gain * 0.84), t + Math.max(0.02, dur * 0.56));
+  env.gain.setValueAtTime(Math.max(0.0002, gain * 0.82), t + Math.max(0.02, dur * 0.54));
   env.gain.exponentialRampToValueAtTime(0.0001, t + dur);
 
   o1.connect(flt);
@@ -507,7 +587,6 @@ function brass(
   o2.stop(t + dur + 0.05);
 }
 
-/** Warm sub/punchy cabinet bass foundation for bigger paytable steps. */
 function bass(
   c: BaseAudioContext,
   out: AudioNode,
@@ -528,8 +607,8 @@ function bass(
   o2.frequency.setValueAtTime(f * 0.5, t);
 
   flt.type = 'lowpass';
-  flt.frequency.setValueAtTime(440, t);
-  flt.frequency.exponentialRampToValueAtTime(190, t + dur);
+  flt.frequency.setValueAtTime(420, t);
+  flt.frequency.exponentialRampToValueAtTime(185, t + dur);
 
   env.gain.setValueAtTime(0.0001, t);
   env.gain.linearRampToValueAtTime(Math.max(0.0002, gain), t + 0.011);
@@ -545,7 +624,6 @@ function bass(
   o2.stop(t + dur + 0.05);
 }
 
-/** Celebratory rising crystalline air shimmer sweep. */
 function shimmerSweep(
   c: BaseAudioContext,
   out: AudioNode,
@@ -603,259 +681,211 @@ function chimeChord(
 
 /**
  * Schedule the complete Web Audio win cue for a given paying Video Poker hand.
- * Returns the meta entry (including durationSec and duckMs).
+ * Uses the decoded CC0 real slot-machine coin payout sample when provided, or
+ * falls back cleanly to synthesized coin ticks if still loading.
  */
 export function scheduleVideoPokerWin(
   c: BaseAudioContext,
   out: AudioNode,
   rank: PayingHandRank,
   t: number,
+  coinBuffer?: AudioBuffer | null,
 ): VideoPokerWinMeta {
   const meta = VP_WIN_META[rank];
 
+  const scheduleCoins = (
+    coinStart: number,
+    fallbackStepSec: number,
+    seed: number,
+    trailingCoins: number,
+    rate = 1.0,
+    doubleHopperAt?: number,
+  ) => {
+    if (coinBuffer && coinBuffer.duration > 0.2) {
+      scheduleSampledCoinPour(c, out, coinBuffer, {
+        start: coinStart,
+        durSec: meta.coinDurSec,
+        gain: meta.sampleGain,
+        rate,
+        doubleHopperAt,
+      });
+    } else {
+      scheduleCoinDispenserFallback(
+        c,
+        out,
+        meta.coinDrops,
+        coinStart,
+        fallbackStepSec,
+        meta.coinGain,
+        seed,
+        trailingCoins,
+      );
+    }
+  };
+
   switch (rank) {
     // ------------------------------------------------------------------------
-    // STEP 1 · JACKS OR BETTER (1×) — crisp tidy 2-note chime + 2 bold coin clangs
+    // STEP 1 · JACKS OR BETTER (1×) — tidy 2-note chime + crisp real coin burst
     // ------------------------------------------------------------------------
     case 'pairJacksOrBetter': {
-      chime(c, out, 72, t, 0.16, 0.082); // C5
-      chime(c, out, 79, t + 0.08, 0.23, 0.092); // G5
-
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 2
-        start: t + 0.075,
-        end: t + 0.24,
-        gain: meta.coinGain,
-        seed: 11,
-        trailingBounces: 1,
-        heavyStart: true,
-      });
+      chime(c, out, 72, t, 0.16, 0.078); // C5
+      chime(c, out, 79, t + 0.08, 0.22, 0.088); // G5
+      scheduleCoins(t + 0.09, 0.088, 11, 1, 1.04);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 2 · TWO PAIR (3×) — perky 2+2 paired motif + 5 coin clangs
+    // STEP 2 · TWO PAIR (3×) — perky 2+2 paired motif + ~0.82s real coin pour
     // ------------------------------------------------------------------------
     case 'twoPair': {
-      // Pair 1
-      chime(c, out, 72, t, 0.14, 0.092); // C5
-      chime(c, out, 76, t + 0.068, 0.15, 0.098); // E5
-      // Pair 2 (lifts brightly to C6 with soft harmony)
-      chime(c, out, 79, t + 0.17, 0.16, 0.102); // G5
-      chime(c, out, 84, t + 0.245, 0.34, 0.112); // C6
-      chime(c, out, 76, t + 0.245, 0.28, 0.048); // E5
-
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 5
-        start: t + 0.09,
-        end: t + 0.58,
-        gain: meta.coinGain,
-        seed: 22,
-        trailingBounces: 2,
-        heavyStart: true,
-      });
+      chime(c, out, 72, t, 0.14, 0.088); // C5
+      chime(c, out, 76, t + 0.068, 0.15, 0.094); // E5
+      chime(c, out, 79, t + 0.17, 0.16, 0.098); // G5
+      chime(c, out, 84, t + 0.245, 0.34, 0.105); // C6
+      chime(c, out, 76, t + 0.245, 0.28, 0.044); // E5
+      scheduleCoins(t + 0.12, 0.084, 22, 1, 1.02);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 3 · THREE OF A KIND (4×) — punchy 3-strike pickup + brass landing + 9 clangs
+    // STEP 3 · THREE OF A KIND (4×) — punchy 3-strike pickup + brass + ~1.15s pour
     // ------------------------------------------------------------------------
     case 'threeKind': {
-      // Three brisk rising strikes (C5-E5-G5)
-      chime(c, out, 72, t, 0.13, 0.098);
-      chime(c, out, 76, t + 0.062, 0.13, 0.104);
-      chime(c, out, 79, t + 0.124, 0.14, 0.11);
+      chime(c, out, 72, t, 0.13, 0.092);
+      chime(c, out, 76, t + 0.062, 0.13, 0.098);
+      chime(c, out, 79, t + 0.124, 0.14, 0.104);
 
-      // Ringing chord landing with first taste of warm Vegas brass!
-      brassChord(c, out, [60, 67], t + 0.2, 0.44, 0.052, 0.92); // C4 + G4
-      chimeChord(c, out, [76, 79, 84], t + 0.2, 0.46, 0.088, 0.012); // E5-G5-C6
-      chime(c, out, 88, t + 0.35, 0.34, 0.078); // E6 sparkle tag
+      brassChord(c, out, [60, 67], t + 0.2, 0.44, 0.046, 0.9);
+      chimeChord(c, out, [76, 79, 84], t + 0.2, 0.46, 0.082, 0.012);
+      chime(c, out, 88, t + 0.35, 0.34, 0.072);
 
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 9
-        start: t + 0.11,
-        end: t + 0.88,
-        gain: meta.coinGain,
-        seed: 33,
-        trailingBounces: 2,
-        heavyStart: true,
-      });
+      scheduleCoins(t + 0.14, 0.08, 33, 2, 1.0);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 4 · STRAIGHT (5×) — crisp rising 7-note scalar run + brass 6/9 + 13 clangs
+    // STEP 4 · STRAIGHT (5×) — rising 7-note scalar run + brass 6/9 + ~1.50s pour
     // ------------------------------------------------------------------------
     case 'straight': {
-      // Brisk major scale run — literally evokes a 5-card Straight!
-      const run = [72, 74, 76, 77, 79, 81, 84]; // C5 D5 E5 F5 G5 A5 C6
+      const run = [72, 74, 76, 77, 79, 81, 84];
       run.forEach((n, i) => {
         const at = t + i * 0.056;
         const isTop = i === run.length - 1;
-        chime(c, out, n, at, isTop ? 0.56 : 0.16, isTop ? 0.12 : 0.092 + i * 0.004);
+        chime(c, out, n, at, isTop ? 0.56 : 0.16, isTop ? 0.112 : 0.086 + i * 0.004);
       });
 
-      // Warm ascending bass & brass bloom on the top C6 landing
       const land = t + 0.336;
-      bass(c, out, 48, land, 0.56, 0.12); // C3
-      brassChord(c, out, [60, 64, 67, 72], land, 0.58, 0.054, 1.05);
-      chime(c, out, 88, land + 0.09, 0.42, 0.082); // E6
-      chime(c, out, 91, land + 0.17, 0.4, 0.074); // G6
-      shimmerSweep(c, out, land, 0.42, 0.032, 2600, 6200);
+      bass(c, out, 48, land, 0.56, 0.112);
+      brassChord(c, out, [60, 64, 67, 72], land, 0.58, 0.048, 1.0);
+      chime(c, out, 88, land + 0.09, 0.42, 0.076);
+      chime(c, out, 91, land + 0.17, 0.4, 0.068);
+      shimmerSweep(c, out, land, 0.42, 0.025, 2600, 6200);
 
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 13
-        start: t + 0.12,
-        end: t + 1.18,
-        gain: meta.coinGain,
-        seed: 44,
-        trailingBounces: 2,
-        heavyStart: true,
-      });
+      scheduleCoins(t + 0.18, 0.078, 44, 2, 1.0);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 5 · FLUSH (9×) — gleaming arpeggio wave + lush chord bloom + 18 clangs
+    // STEP 5 · FLUSH (9×) — gleaming arpeggio wave + chord bloom + ~1.95s pour
     // ------------------------------------------------------------------------
     case 'flush': {
-      // Two brisk harmonic lift chords into a gleaming C major 9 bloom (9× payoff!)
-      brassChord(c, out, [65, 69, 72], t, 0.2, 0.054, 0.96); // F major
-      bass(c, out, 53, t, 0.2, 0.13); // F3
+      brassChord(c, out, [65, 69, 72], t, 0.2, 0.048, 0.94);
+      bass(c, out, 53, t, 0.2, 0.122);
 
-      brassChord(c, out, [67, 71, 74], t + 0.18, 0.2, 0.058, 1.05); // G major
-      bass(c, out, 55, t + 0.18, 0.2, 0.14); // G3
+      brassChord(c, out, [67, 71, 74], t + 0.18, 0.2, 0.052, 1.02);
+      bass(c, out, 55, t + 0.18, 0.2, 0.132);
 
-      // Main gleaming Flush bloom at t+0.36
       const bloom = t + 0.36;
-      bass(c, out, 48, bloom, 0.9, 0.16); // C3
-      brassChord(c, out, [60, 64, 67, 71, 74], bloom, 0.88, 0.056, 1.12); // Cmaj9
+      bass(c, out, 48, bloom, 0.9, 0.15);
+      brassChord(c, out, [60, 64, 67, 71, 74], bloom, 0.88, 0.05, 1.08);
 
-      // Sweeping fluid harp/bell arpeggio wave (gleaming like 5 matching suits!)
-      const wave = [72, 76, 79, 83, 84, 88, 91, 96]; // C5 E5 G5 B5 C6 E6 G6 C7
+      const wave = [72, 76, 79, 83, 84, 88, 91, 96];
       wave.forEach((n, i) => {
-        chime(c, out, n, t + 0.06 + i * 0.058, 0.42, 0.088 + i * 0.004);
+        chime(c, out, n, t + 0.06 + i * 0.058, 0.42, 0.082 + i * 0.004);
       });
-      // Sparkling tail cascade
-      chimeChord(c, out, [84, 88, 91, 96], bloom + 0.36, 0.55, 0.07, 0.048);
-      shimmerSweep(c, out, bloom - 0.04, 0.65, 0.045, 2200, 7400);
+      chimeChord(c, out, [84, 88, 91, 96], bloom + 0.36, 0.55, 0.066, 0.048);
+      shimmerSweep(c, out, bloom - 0.04, 0.65, 0.036, 2200, 7400);
 
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 18
-        start: t + 0.14,
-        end: t + 1.52,
-        gain: meta.coinGain,
-        seed: 55,
-        trailingBounces: 2,
-        heavyStart: true,
-        surgeAt: 0.28,
-      });
+      scheduleCoins(t + 0.2, 0.075, 55, 2, 1.0);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 6 · FULL HOUSE (12×) — 3+2 Vegas horn fanfare + bell cascade + 25 clangs
+    // STEP 6 · FULL HOUSE (12×) — 3+2 Vegas horn fanfare + bell cascade + ~2.45s pour
     // ------------------------------------------------------------------------
     case 'fullHouse': {
-      // Rhythmic 3 + 2 horn motif (echoes Full House: trips + pair!)
       const hits: Array<{ at: number; d: number; notes: number[]; bassNote: number; bright: number }> = [
-        { at: 0.0, d: 0.11, notes: [67, 72, 76], bassNote: 48, bright: 1.05 }, // 1
-        { at: 0.105, d: 0.11, notes: [67, 72, 76], bassNote: 48, bright: 1.08 }, // 2
-        { at: 0.21, d: 0.13, notes: [67, 72, 76], bassNote: 48, bright: 1.12 }, // 3!
-        { at: 0.35, d: 0.13, notes: [69, 74, 77], bassNote: 50, bright: 1.15 }, // +1
-        { at: 0.48, d: 0.15, notes: [71, 74, 79], bassNote: 55, bright: 1.2 }, // +2!
+        { at: 0.0, d: 0.11, notes: [67, 72, 76], bassNote: 48, bright: 1.02 },
+        { at: 0.105, d: 0.11, notes: [67, 72, 76], bassNote: 48, bright: 1.06 },
+        { at: 0.21, d: 0.13, notes: [67, 72, 76], bassNote: 48, bright: 1.1 },
+        { at: 0.35, d: 0.13, notes: [69, 74, 77], bassNote: 50, bright: 1.12 },
+        { at: 0.48, d: 0.15, notes: [71, 74, 79], bassNote: 55, bright: 1.18 },
       ];
       for (const h of hits) {
-        brassChord(c, out, h.notes, t + h.at, h.d, 0.062, h.bright);
-        bass(c, out, h.bassNote, t + h.at, h.d + 0.04, 0.155);
-        chime(c, out, h.notes[h.notes.length - 1] + 12, t + h.at, h.d + 0.08, 0.072);
+        brassChord(c, out, h.notes, t + h.at, h.d, 0.054, h.bright);
+        bass(c, out, h.bassNote, t + h.at, h.d + 0.04, 0.14);
+        chime(c, out, h.notes[h.notes.length - 1] + 12, t + h.at, h.d + 0.08, 0.066);
       }
 
-      // Triumphant sustained Vegas climax chord
       const peak = t + 0.65;
-      bass(c, out, 48, peak, 1.12, 0.19);
-      brassChord(c, out, [60, 64, 67, 72, 76], peak, 1.08, 0.062, 1.22);
+      bass(c, out, 48, peak, 1.12, 0.175);
+      brassChord(c, out, [60, 64, 67, 72, 76], peak, 1.08, 0.054, 1.16);
 
-      // Gleaming upper arcade bell flourish
       [79, 84, 88, 91, 96, 100].forEach((n, i) => {
-        chime(c, out, n, peak + 0.04 + i * 0.068, 0.52, 0.09);
+        chime(c, out, n, peak + 0.04 + i * 0.068, 0.52, 0.08);
       });
-      shimmerSweep(c, out, peak, 0.8, 0.052, 2200, 7800);
+      shimmerSweep(c, out, peak, 0.8, 0.042, 2200, 7800);
 
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 25
-        start: t + 0.15,
-        end: t + 1.92,
-        gain: meta.coinGain,
-        seed: 66,
-        trailingBounces: 2,
-        heavyStart: true,
-        surgeAt: 0.35,
-      });
+      scheduleCoins(t + 0.22, 0.072, 66, 2, 1.0);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 7 · FOUR OF A KIND (25×) — 4 power-brass strikes + soaring jackpot fanfare + 34 clangs
+    // STEP 7 · FOUR OF A KIND (25×) — 4 power-brass strikes + soaring fanfare + ~3.00s pour
     // ------------------------------------------------------------------------
     case 'fourKind': {
-      // FOUR rising powerhouse Vegas horn strikes!
       const quads: Array<{ at: number; root: number; chord: number[]; top: number }> = [
-        { at: 0.0, root: 48, chord: [60, 64, 67, 72], top: 84 }, // C
-        { at: 0.145, root: 50, chord: [62, 66, 69, 74], top: 86 }, // D
-        { at: 0.29, root: 52, chord: [64, 68, 71, 76], top: 88 }, // E
-        { at: 0.435, root: 55, chord: [67, 71, 74, 79], top: 91 }, // G!
+        { at: 0.0, root: 48, chord: [60, 64, 67, 72], top: 84 },
+        { at: 0.145, root: 50, chord: [62, 66, 69, 74], top: 86 },
+        { at: 0.29, root: 52, chord: [64, 68, 71, 76], top: 88 },
+        { at: 0.435, root: 55, chord: [67, 71, 74, 79], top: 91 },
       ];
       quads.forEach((q, idx) => {
-        brassChord(c, out, q.chord, t + q.at, 0.155, 0.066, 1.12 + idx * 0.07);
-        bass(c, out, q.root, t + q.at, 0.17, 0.185);
-        chime(c, out, q.top, t + q.at, 0.2, 0.09);
+        brassChord(c, out, q.chord, t + q.at, 0.155, 0.058, 1.08 + idx * 0.06);
+        bass(c, out, q.root, t + q.at, 0.17, 0.17);
+        chime(c, out, q.top, t + q.at, 0.2, 0.082);
       });
 
-      // Dramatic rapid pickup into towering C major 9 jackpot fanfare
-      chime(c, out, 81, t + 0.61, 0.14, 0.096); // A5
-      chime(c, out, 83, t + 0.69, 0.14, 0.102); // B5
+      chime(c, out, 81, t + 0.61, 0.14, 0.088);
+      chime(c, out, 83, t + 0.69, 0.14, 0.094);
 
       const peak = t + 0.78;
-      bass(c, out, 48, peak, 1.38, 0.21); // C3
-      brassChord(c, out, [60, 64, 67, 72, 74], peak, 1.32, 0.066, 1.28);
+      bass(c, out, 48, peak, 1.38, 0.195);
+      brassChord(c, out, [60, 64, 67, 72, 74], peak, 1.32, 0.058, 1.22);
 
-      // High-energy Vegas jackpot bell cascade
       const bells = [84, 88, 91, 96, 91, 96, 100, 103];
       bells.forEach((n, i) => {
-        chime(c, out, n, peak + 0.02 + i * 0.072, 0.56, 0.09);
+        chime(c, out, n, peak + 0.02 + i * 0.072, 0.56, 0.082);
       });
 
-      // Second triumphant brass accent punch near tail
-      brassChord(c, out, [60, 67, 72, 76], peak + 0.62, 0.76, 0.056, 1.22);
-      shimmerSweep(c, out, peak - 0.05, 0.95, 0.06, 2000, 8200);
+      brassChord(c, out, [60, 67, 72, 76], peak + 0.62, 0.76, 0.05, 1.16);
+      shimmerSweep(c, out, peak - 0.05, 0.95, 0.048, 2000, 8200);
 
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 34
-        start: t + 0.14,
-        end: t + 2.34,
-        gain: meta.coinGain,
-        seed: 77,
-        trailingBounces: 2,
-        heavyStart: true,
-        surgeAt: 0.3,
-      });
+      scheduleCoins(t + 0.24, 0.07, 77, 2, 1.0);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 8 · STRAIGHT FLUSH (50×) — rocket scale sweep + 2-phrase showband + 44 clangs
+    // STEP 8 · STRAIGHT FLUSH (50×) — rocket sweep + 2-phrase showband + ~3.60s pour
     // ------------------------------------------------------------------------
     case 'straightFlush': {
-      // Blazing 8-note upward rocket sweep backed by rising brass swell
       const rocket = [72, 74, 76, 77, 79, 81, 83, 84];
       rocket.forEach((n, i) => {
-        chime(c, out, n, t + i * 0.035, 0.18, 0.096 + i * 0.004);
+        chime(c, out, n, t + i * 0.035, 0.18, 0.088 + i * 0.004);
       });
-      bass(c, out, 48, t, 0.28, 0.16);
-      shimmerSweep(c, out, t, 0.42, 0.056, 1800, 7600);
+      bass(c, out, 48, t, 0.28, 0.15);
+      shimmerSweep(c, out, t, 0.42, 0.044, 1800, 7600);
 
-      // Phrase 1: Bold rising Vegas showband brass progression (C -> D -> E -> G7)
       const phrase1: Array<{ at: number; d: number; root: number; chord: number[] }> = [
         { at: 0.29, d: 0.19, root: 48, chord: [60, 64, 67, 72] },
         { at: 0.49, d: 0.19, root: 50, chord: [62, 66, 69, 74] },
@@ -863,112 +893,85 @@ export function scheduleVideoPokerWin(
         { at: 0.9, d: 0.26, root: 55, chord: [67, 71, 74, 77, 79] },
       ];
       phrase1.forEach((p, idx) => {
-        brassChord(c, out, p.chord, t + p.at, p.d, 0.07, 1.18 + idx * 0.06);
-        bass(c, out, p.root, t + p.at, p.d + 0.06, 0.21);
-        chime(c, out, p.chord[p.chord.length - 1] + 12, t + p.at, p.d + 0.12, 0.094);
+        brassChord(c, out, p.chord, t + p.at, p.d, 0.062, 1.14 + idx * 0.05);
+        bass(c, out, p.root, t + p.at, p.d + 0.06, 0.195);
+        chime(c, out, p.chord[p.chord.length - 1] + 12, t + p.at, p.d + 0.12, 0.085);
       });
 
-      // Phrase 2: Big triumph hit -> energetic pickup -> towering sustained climax!
       const hit1 = t + 1.19;
-      bass(c, out, 48, hit1, 0.34, 0.23);
-      brassChord(c, out, [60, 64, 67, 72, 76], hit1, 0.32, 0.072, 1.3);
-      chimeChord(c, out, [84, 88, 91], hit1, 0.36, 0.095, 0.018);
+      bass(c, out, 48, hit1, 0.34, 0.21);
+      brassChord(c, out, [60, 64, 67, 72, 76], hit1, 0.32, 0.064, 1.24);
+      chimeChord(c, out, [84, 88, 91], hit1, 0.36, 0.085, 0.018);
 
-      // Brisk triumphant pickup (G5 - A5 - B5)
       [79, 81, 83].forEach((n, i) => {
-        brass(c, out, n, t + 1.46 + i * 0.072, 0.11, 0.076, 1.28);
-        chime(c, out, n + 12, t + 1.46 + i * 0.072, 0.15, 0.092);
+        brass(c, out, n, t + 1.46 + i * 0.072, 0.11, 0.068, 1.22);
+        chime(c, out, n + 12, t + 1.46 + i * 0.072, 0.15, 0.084);
       });
 
       const climax = t + 1.7;
-      bass(c, out, 48, climax, 1.38, 0.24);
-      brassChord(c, out, [60, 64, 67, 72, 74, 76], climax, 1.32, 0.068, 1.35);
+      bass(c, out, 48, climax, 1.38, 0.22);
+      brassChord(c, out, [60, 64, 67, 72, 74, 76], climax, 1.32, 0.06, 1.28);
 
-      // Rapid twinkling jackpot strobe-bell cascade!
       const strobe = [84, 88, 91, 96, 88, 91, 96, 100, 96, 100, 103, 108];
       strobe.forEach((n, i) => {
-        chime(c, out, n, climax + i * 0.062, 0.52, 0.088);
+        chime(c, out, n, climax + i * 0.062, 0.52, 0.08);
       });
-      shimmerSweep(c, out, climax - 0.04, 1.1, 0.068, 2200, 8600);
+      shimmerSweep(c, out, climax - 0.04, 1.1, 0.052, 2200, 8600);
 
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 44
-        start: t + 0.18,
-        end: t + 2.84,
-        gain: meta.coinGain,
-        seed: 88,
-        trailingBounces: 2,
-        heavyStart: true,
-        surgeAt: 0.45,
-      });
+      scheduleCoins(t + 0.24, 0.068, 88, 2, 1.0, 1.46);
       break;
     }
 
     // ------------------------------------------------------------------------
-    // STEP 9 · ROYAL FLUSH (250× / 800×) — Royal trumpet call + C→D key lift + 60-coin avalanche!
+    // STEP 9 · ROYAL FLUSH (250× / 800×) — Royal trumpet + C→D lift + ~4.45s avalanche
     // ------------------------------------------------------------------------
     case 'royalFlush': {
-      // ACT 1: Iconic Regal Royal Trumpet Call (G4 - C5 - E5 - G5!!)
       const call: Array<{ at: number; d: number; notes: number[]; root: number }> = [
-        { at: 0.0, d: 0.12, notes: [67, 79], root: 43 }, // G
-        { at: 0.125, d: 0.12, notes: [72, 84], root: 48 }, // C
-        { at: 0.25, d: 0.12, notes: [76, 88], root: 52 }, // E
-        { at: 0.38, d: 0.35, notes: [60, 64, 67, 72, 76], root: 48 }, // Grand C major!
+        { at: 0.0, d: 0.12, notes: [67, 79], root: 43 },
+        { at: 0.125, d: 0.12, notes: [72, 84], root: 48 },
+        { at: 0.25, d: 0.12, notes: [76, 88], root: 52 },
+        { at: 0.38, d: 0.35, notes: [60, 64, 67, 72, 76], root: 48 },
       ];
       call.forEach((s, i) => {
-        brassChord(c, out, s.notes, t + s.at, s.d, i === 3 ? 0.072 : 0.084, 1.28);
-        bass(c, out, s.root, t + s.at, s.d + 0.06, i === 3 ? 0.23 : 0.175);
-        chime(c, out, s.notes[s.notes.length - 1] + 12, t + s.at, s.d + 0.12, 0.098);
+        brassChord(c, out, s.notes, t + s.at, s.d, i === 3 ? 0.064 : 0.076, 1.22);
+        bass(c, out, s.root, t + s.at, s.d + 0.06, i === 3 ? 0.215 : 0.165);
+        chime(c, out, s.notes[s.notes.length - 1] + 12, t + s.at, s.d + 0.12, 0.09);
       });
-      shimmerSweep(c, out, t + 0.36, 0.48, 0.056, 2200, 7600);
+      shimmerSweep(c, out, t + 0.36, 0.48, 0.046, 2200, 7600);
 
-      // ACT 2: Heroic rising progression building into euphoric C -> D MAJOR key modulation!
       const march: Array<{ at: number; d: number; root: number; chord: number[]; bell: number }> = [
-        { at: 0.78, d: 0.22, root: 53, chord: [65, 69, 72, 77], bell: 89 }, // F major
-        { at: 1.02, d: 0.22, root: 55, chord: [67, 71, 74, 79], bell: 91 }, // G major
-        { at: 1.26, d: 0.22, root: 57, chord: [69, 73, 76, 81], bell: 93 }, // A major (bright lift!)
-        { at: 1.5, d: 0.28, root: 57, chord: [69, 73, 76, 79, 81], bell: 97 }, // A7 tension!
+        { at: 0.78, d: 0.22, root: 53, chord: [65, 69, 72, 77], bell: 89 },
+        { at: 1.02, d: 0.22, root: 55, chord: [67, 71, 74, 79], bell: 91 },
+        { at: 1.26, d: 0.22, root: 57, chord: [69, 73, 76, 81], bell: 93 },
+        { at: 1.5, d: 0.28, root: 57, chord: [69, 73, 76, 79, 81], bell: 97 },
       ];
       march.forEach((m, idx) => {
-        brassChord(c, out, m.chord, t + m.at, m.d, 0.072, 1.24 + idx * 0.06);
-        bass(c, out, m.root, t + m.at, m.d + 0.06, 0.225);
-        chime(c, out, m.bell, t + m.at, m.d + 0.18, 0.098);
+        brassChord(c, out, m.chord, t + m.at, m.d, 0.064, 1.18 + idx * 0.05);
+        bass(c, out, m.root, t + m.at, m.d + 0.06, 0.21);
+        chime(c, out, m.bell, t + m.at, m.d + 0.18, 0.09);
       });
 
-      // ACT 3: EUPHORIC D MAJOR ROYAL JACKPOT CLIMAX (modulated up a whole step!)
       const royalClimax = t + 1.82;
-      bass(c, out, 50, royalClimax, 1.7, 0.26); // D3 + sub D2
-      brassChord(c, out, [62, 66, 69, 74, 78], royalClimax, 1.62, 0.074, 1.4);
-      shimmerSweep(c, out, royalClimax - 0.05, 1.28, 0.08, 1900, 9000);
+      bass(c, out, 50, royalClimax, 1.7, 0.245);
+      brassChord(c, out, [62, 66, 69, 74, 78], royalClimax, 1.62, 0.066, 1.34);
+      shimmerSweep(c, out, royalClimax - 0.05, 1.28, 0.066, 1900, 9000);
 
-      // Soaring sparkling D major harp + jackpot bell choir cascade
-      const harp = [74, 78, 81, 86, 90, 93, 98, 102, 105, 110]; // D5 up to D8!
+      const harp = [74, 78, 81, 86, 90, 93, 98, 102, 105, 110];
       harp.forEach((n, i) => {
-        chime(c, out, n, royalClimax + i * 0.05, 0.68, 0.092);
+        chime(c, out, n, royalClimax + i * 0.05, 0.68, 0.084);
       });
 
-      // Crowning royal brass & bell double-cadence punch ("DA-DAAA!!")
       const crownPre = royalClimax + 0.56;
-      brassChord(c, out, [69, 73, 76, 81], crownPre, 0.16, 0.074, 1.35); // A major
-      chimeChord(c, out, [93, 97, 100], crownPre, 0.2, 0.088, 0.015);
+      brassChord(c, out, [69, 73, 76, 81], crownPre, 0.16, 0.066, 1.28);
+      chimeChord(c, out, [93, 97, 100], crownPre, 0.2, 0.08, 0.015);
 
       const crown = royalClimax + 0.74;
-      bass(c, out, 50, crown, 1.2, 0.26);
-      brassChord(c, out, [62, 66, 69, 74, 78, 81], crown, 1.18, 0.068, 1.42);
-      chimeChord(c, out, [86, 90, 93, 98, 102, 105], crown, 0.98, 0.085, 0.036);
-      shimmerSweep(c, out, crown, 0.92, 0.068, 2600, 8800);
+      bass(c, out, 50, crown, 1.2, 0.245);
+      brassChord(c, out, [62, 66, 69, 74, 78, 81], crown, 1.18, 0.06, 1.36);
+      chimeChord(c, out, [86, 90, 93, 98, 102, 105], crown, 0.98, 0.078, 0.036);
+      shimmerSweep(c, out, crown, 0.92, 0.056, 2600, 8800);
 
-      // Nonstop silver-dollar metallic hopper avalanche surging at the D-major key lift!
-      scheduleCoinCascade(c, out, {
-        count: meta.coinDrops, // 60
-        start: t + 0.18,
-        end: t + 3.55,
-        gain: meta.coinGain,
-        seed: 99,
-        trailingBounces: 3,
-        heavyStart: true,
-        surgeAt: 0.45,
-      });
+      scheduleCoins(t + 0.24, 0.066, 99, 3, 1.0, 1.56);
       break;
     }
   }

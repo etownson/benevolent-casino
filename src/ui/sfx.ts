@@ -4,9 +4,11 @@
  * generic tiered win candy, and 9-step escalating Video Poker paytable rewards.
  */
 import { HandRank } from '../core/videopoker/types';
+import slotCoinsUrl from '../assets/slot-coins.mp3';
 import {
   isPayingHandRank,
-  scheduleCoinClang,
+  scheduleCoinDrop,
+  scheduleSampledCoinPour,
   scheduleVideoPokerWin,
   VideoPokerWinMeta,
 } from './vpSfx';
@@ -15,8 +17,33 @@ let ctx: AudioContext | null = null;
 let sfxInput: AudioNode | null = null;
 let sfxGain: GainNode | null = null;
 let activeVpWinGain: GainNode | null = null;
+let coinPayoutBuffer: AudioBuffer | null = null;
+let coinPayoutLoadStarted = false;
 let sfxVolume = 0.75;
 let noiseBuf: AudioBuffer | null = null;
+
+function startCoinDecode(c: AudioContext): void {
+  if (coinPayoutBuffer || coinPayoutLoadStarted) return;
+  if (typeof fetch !== 'function') return;
+  coinPayoutLoadStarted = true;
+  void fetch(slotCoinsUrl)
+    .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+    .then((arr) => c.decodeAudioData(arr))
+    .then((decoded) => {
+      coinPayoutBuffer = decoded;
+    })
+    .catch(() => {
+      // Allow retry if initial fetch failed; synth fallback covers any gap.
+      coinPayoutLoadStarted = false;
+    });
+}
+
+/** Decode & cache the real CC0 slot-machine coin payout sample once. */
+export function preloadVideoPokerAudio(): void {
+  if (coinPayoutBuffer || coinPayoutLoadStarted) return;
+  const c = getAudioContext();
+  if (c) startCoinDecode(c);
+}
 
 /** Shared AudioContext getter (also used by music.ts). */
 export function getAudioContext(): AudioContext | null {
@@ -30,6 +57,8 @@ export function getAudioContext(): AudioContext | null {
   if (ctx.state === 'suspended') {
     void ctx.resume().catch(() => undefined);
   }
+  // Kick off background decode of the CC0 slot coin sample as soon as audio unlocks.
+  startCoinDecode(ctx);
   return ctx;
 }
 
@@ -287,17 +316,25 @@ export const sfx = {
     swish(b.c, b.out, t + 1.0, 0.5, 0.06, 4800, 0.6);
   },
 
-  /** Metallic coin drop clang (single coin landing in metal payout tray). */
-  coinClang(): void {
+  /** Old-style casino coin dispense burst (uses real CC0 sample once decoded). */
+  coinDrop(): void {
     const b = bus();
     if (!b) return;
-    scheduleCoinClang(b.c, b.out, b.c.currentTime, { bounce: true });
+    if (coinPayoutBuffer) {
+      scheduleSampledCoinPour(b.c, b.out, coinPayoutBuffer, {
+        start: b.c.currentTime,
+        durSec: 0.48,
+        gain: 0.85,
+      });
+    } else {
+      scheduleCoinDrop(b.c, b.out, b.c.currentTime, { bareTray: true, settleBounce: true });
+    }
   },
 
   /**
    * Escalating 9-step Video Poker win reward — every paytable rung from
    * Jacks or Better through Royal Flush plays a distinctly bigger musical
-   * reward layered with metallic coin-drop clangs.
+   * reward layered with real recorded old-style slot-machine coin dispensing.
    */
   videoPokerWin(rank: HandRank): VideoPokerWinMeta | null {
     if (!isPayingHandRank(rank)) return null;
@@ -322,7 +359,7 @@ export const sfx = {
     winBus.connect(b.out);
     activeVpWinGain = winBus;
 
-    return scheduleVideoPokerWin(b.c, winBus, rank, t);
+    return scheduleVideoPokerWin(b.c, winBus, rank, t, coinPayoutBuffer);
   },
 
   /** Gentle, comedic, non-punishing miss. */

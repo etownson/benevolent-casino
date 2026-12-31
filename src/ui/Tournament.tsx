@@ -38,7 +38,7 @@ import { WinTier } from './WinCelebration';
 import useHotkeys from './useHotkeys';
 import { duckMusic } from './music';
 import { fmt } from './persist';
-import { sfx } from './sfx';
+import { preloadVideoPokerAudio, sfx } from './sfx';
 
 type Menu = 'choose' | 'host' | 'join';
 
@@ -123,6 +123,10 @@ export default function Tournament({
   useEffect(() => {
     if (screenName && !view) setName(screenName);
   }, [screenName, view]);
+
+  useEffect(() => {
+    preloadVideoPokerAudio();
+  }, []);
 
   function connect(role: 'host' | 'guest', extra: { room?: string; create?: CreateMatch }) {
     const c = clientRef.current;
