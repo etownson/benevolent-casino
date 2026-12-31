@@ -66,6 +66,19 @@ export default function App() {
   const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
   const [lbSummary, setLbSummary] = useState<{ rank: number; totalPlayers: number } | null>(null);
 
+  const updateLbSummary = useCallback(
+    (next: { rank: number; totalPlayers: number } | null) => {
+      setLbSummary((prev) => {
+        if (prev === null && next === null) return prev;
+        if (prev && next && prev.rank === next.rank && prev.totalPlayers === next.totalPlayers) {
+          return prev;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
   const canLeaderboard = isLeaderboardAvailable();
 
   const rebateRef = useRef<RebateState>(deserializeRebate(initial.current.rebate));
@@ -209,7 +222,7 @@ export default function App() {
               rewards: latest.rewardsClaimed,
             };
           }
-          setLbSummary({ rank: res.rank, totalPlayers: res.totalPlayers });
+          updateLbSummary({ rank: res.rank, totalPlayers: res.totalPlayers });
         } catch {
           // Non-blocking background sync — modal surfaces errors explicitly when opened.
         }
@@ -222,7 +235,7 @@ export default function App() {
         if (syncInFlightRef.current === task) syncInFlightRef.current = null;
       }
     },
-    [buildLeaderboardPayload, canLeaderboard],
+    [buildLeaderboardPayload, canLeaderboard, updateLbSummary],
   );
 
   // Automatic throttled background sync (immediate on initial registration, renames, and prizes).
@@ -417,7 +430,7 @@ export default function App() {
         syncTimerRef.current = null;
       }
       lastSyncedSigRef.current = '';
-      setLbSummary(null);
+      updateLbSummary(null);
       if (canLeaderboard && profileRef.current.playerId && profileRef.current.leaderboardToken) {
         void removeFromLeaderboard({
           playerId: profileRef.current.playerId,
@@ -816,9 +829,9 @@ export default function App() {
           )}
           rewardsClaimed={profile.rewardsClaimed}
           optIn={settings.leaderboardOptIn}
-          onSyncNow={() => syncLeaderboardNow({ force: true })}
+          onSyncNow={() => syncLeaderboardNow()}
           onEnableOptIn={() => updateSettings({ leaderboardOptIn: true })}
-          onStandingUpdate={setLbSummary}
+          onStandingUpdate={updateLbSummary}
           onClose={() => {
             sfx.click();
             setShowLeaderboard(false);

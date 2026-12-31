@@ -9,7 +9,7 @@
  * the Floor OR mid-session at Blackjack / Video Poker / Tournament without
  * resetting their shoe or WebSocket connection.
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   fetchLeaderboard,
   LeaderboardEntry,
@@ -74,38 +74,48 @@ export default function LeaderboardModal({
   const [error, setError] = useState<string | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
 
-  const loadBoard = useCallback(
-    async (targetMode: LeaderboardMode, flushFirst: boolean, signal?: AbortSignal) => {
+  // Keep latest callbacks in refs so parent re-renders (e.g. rank badge updates)
+  // never cancel an in-flight leaderboard fetch.
+  const onSyncNowRef = useRef(onSyncNow);
+  onSyncNowRef.current = onSyncNow;
+  const onStandingUpdateRef = useRef(onStandingUpdate);
+  onStandingUpdateRef.current = onStandingUpdate;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    async function load() {
       setLoading(true);
       setError(null);
       try {
-        if (flushFirst && optIn) {
-          // Best-effort flush so the player sees their up-to-the-second balance.
-          await onSyncNow().catch(() => {});
+        if (optIn) {
+          // Best-effort flush of any unsynced local balance before reading the board.
+          await onSyncNowRef.current().catch(() => {});
         }
-        const snap = await fetchLeaderboard(targetMode, optIn ? playerId : undefined, signal);
-        if (signal?.aborted) return;
+        if (!active || controller.signal.aborted) return;
+        const snap = await fetchLeaderboard(mode, optIn ? playerId : undefined, controller.signal);
+        if (!active || controller.signal.aborted) return;
         setData(snap);
-        if (targetMode === 'current') {
-          onStandingUpdate(
+        if (mode === 'current') {
+          onStandingUpdateRef.current(
             snap.me ? { rank: snap.me.rank, totalPlayers: snap.totalPlayers } : null,
           );
         }
       } catch (err) {
-        if (signal?.aborted) return;
+        if (!active || controller.signal.aborted) return;
         setError(err instanceof Error ? err.message : 'Unable to reach BCC Worthometers.');
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (active && !controller.signal.aborted) setLoading(false);
       }
-    },
-    [onSyncNow, onStandingUpdate, optIn, playerId],
-  );
+    }
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadBoard(mode, true, controller.signal);
-    return () => controller.abort();
-  }, [mode, refreshNonce, loadBoard]);
+    void load();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [mode, refreshNonce, optIn, playerId]);
 
   const entries = data?.entries ?? [];
   const podium = entries.slice(0, 3);
@@ -225,7 +235,6 @@ export default function LeaderboardModal({
               onClick={() => {
                 sfx.chip();
                 onEnableOptIn();
-                setRefreshNonce((n) => n + 1);
               }}
             >
               PUBLISH MY SELF-WORTH
