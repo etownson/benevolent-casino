@@ -16,8 +16,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { mulberry32 } from '../src/core/rng';
+import { autoHoldPayingHand, classify } from '../src/core/videopoker/classify';
 import { JOB_9_6, JOB_12_9, JOB_BENEVOLENT, payoutFor, PayTable, HandRank } from '../src/core/videopoker/types';
-import { makeState, playHandAuto } from '../src/core/videopoker/engine';
+import { deal, drawAndSettle, makeState, playHandAuto, toggleHold } from '../src/core/videopoker/engine';
 import { recommendHolds, describeHold } from '../src/core/videopoker/strategy';
 import { c } from './helpers';
 
@@ -176,6 +177,153 @@ describe('describeHold (advisor labels)', () => {
   it('labels suited 10/face card (regression: was mislabeled "2 high cards")', () => {
     expect(describeHold([c(10, 0), c(13, 0), c(2, 1), c(5, 2), c(8, 3)])).toBe('Suited 10/face card');
     expect(describeHold([c(11, 3), c(10, 3), c(2, 0), c(5, 1), c(8, 2)])).toBe('Suited 10/face card');
+  });
+});
+
+describe('autoHoldPayingHand (auto-hold highest paying hand)', () => {
+  it('holds all 5 cards for royal flush, straight flush, full house, flush, and straight', () => {
+    const all = [true, true, true, true, true];
+    // Royal flush
+    expect(autoHoldPayingHand([c(14, 3), c(13, 3), c(12, 3), c(11, 3), c(10, 3)])).toEqual(all);
+    // Straight flush (regular & wheel)
+    expect(autoHoldPayingHand([c(5, 2), c(6, 2), c(7, 2), c(8, 2), c(9, 2)])).toEqual(all);
+    expect(autoHoldPayingHand([c(14, 1), c(2, 1), c(3, 1), c(4, 1), c(5, 1)])).toEqual(all);
+    // Full house (shuffled order)
+    expect(autoHoldPayingHand([c(3, 0), c(14, 1), c(3, 2), c(14, 3), c(3, 1)])).toEqual(all);
+    // Flush (even when containing 4 to a royal)
+    expect(autoHoldPayingHand([c(14, 3), c(13, 3), c(12, 3), c(11, 3), c(7, 3)])).toEqual(all);
+    // Straight (wheel & broadway)
+    expect(autoHoldPayingHand([c(14, 0), c(2, 1), c(3, 2), c(4, 3), c(5, 0)])).toEqual(all);
+    expect(autoHoldPayingHand([c(10, 0), c(11, 1), c(12, 2), c(13, 3), c(14, 0)])).toEqual(all);
+  });
+
+  it('holds only the matching cards for four of a kind, trips, two pair, and Jacks or Better', () => {
+    // Four of a kind: holds the 4 matching cards, leaves kicker unheld
+    expect(autoHoldPayingHand([c(7, 0), c(14, 3), c(7, 1), c(7, 2), c(7, 3)])).toEqual([
+      true,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    // Three of a kind: holds the 3 trips, excludes high kickers
+    expect(autoHoldPayingHand([c(4, 0), c(14, 3), c(4, 1), c(13, 2), c(4, 2)])).toEqual([
+      true,
+      false,
+      true,
+      false,
+      true,
+    ]);
+    // Two pair (including one high pair + one low pair: two pair beats JoB, holds all 4)
+    expect(autoHoldPayingHand([c(11, 3), c(14, 0), c(4, 1), c(11, 2), c(4, 0)])).toEqual([
+      true,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    // Two low pairs: two pair still pays, holds all 4
+    expect(autoHoldPayingHand([c(3, 0), c(10, 3), c(5, 0), c(3, 1), c(5, 2)])).toEqual([
+      true,
+      false,
+      true,
+      true,
+      true,
+    ]);
+    // High pair (J/Q/K/A): holds only the pair, even alongside 4 to a royal
+    expect(autoHoldPayingHand([c(13, 3), c(13, 2), c(12, 3), c(11, 3), c(10, 3)])).toEqual([
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+    expect(autoHoldPayingHand([c(11, 0), c(2, 1), c(5, 2), c(11, 3), c(9, 0)])).toEqual([
+      true,
+      false,
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  it('holds nothing when the dealt hand does not pay', () => {
+    const none = [false, false, false, false, false];
+    // Pair of tens or lower does not pay in Jacks or Better
+    expect(autoHoldPayingHand([c(10, 0), c(10, 1), c(14, 2), c(13, 3), c(12, 0)])).toEqual(none);
+    expect(autoHoldPayingHand([c(2, 0), c(2, 1), c(5, 2), c(8, 3), c(9, 0)])).toEqual(none);
+    // 4 to a royal / straight flush / flush / outside straight without a made paying hand
+    expect(autoHoldPayingHand([c(14, 3), c(13, 3), c(12, 3), c(11, 3), c(2, 0)])).toEqual(none);
+    expect(autoHoldPayingHand([c(5, 3), c(6, 3), c(7, 3), c(8, 3), c(13, 0)])).toEqual(none);
+    expect(autoHoldPayingHand([c(14, 3), c(13, 3), c(5, 3), c(8, 3), c(2, 2)])).toEqual(none);
+    expect(autoHoldPayingHand([c(5, 3), c(6, 2), c(7, 1), c(8, 0), c(2, 3)])).toEqual(none);
+  });
+
+  it('respects custom paytables when a rank pays 0', () => {
+    const twoPairOrBetter: PayTable = {
+      ...JOB_BENEVOLENT,
+      name: 'Two Pair or Better',
+      pays: { ...JOB_BENEVOLENT.pays, pairJacksOrBetter: 0 },
+    };
+    expect(autoHoldPayingHand([c(14, 0), c(14, 1), c(2, 2), c(5, 3), c(8, 0)], twoPairOrBetter)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(autoHoldPayingHand([c(14, 0), c(14, 1), c(5, 2), c(5, 3), c(8, 0)], twoPairOrBetter)).toEqual([
+      true,
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
+
+  it('engine deal() auto-holds paying hands, preserves guaranteed payouts on draw, and still lets players toggle', () => {
+    const rng = mulberry32(424242);
+    const st = makeState(JOB_BENEVOLENT);
+    let sawPaying = 0;
+    let sawNonPaying = 0;
+
+    for (let i = 0; i < 300; i++) {
+      deal(st, BET, rng);
+      const cls = classify(st.initial);
+      expect(st.held).toEqual(autoHoldPayingHand(st.initial, st.table));
+
+      const dealtPayout = payoutFor(st.table, cls.hand, BET);
+      if (cls.hand !== 'highCard') {
+        sawPaying++;
+        expect(st.held.filter(Boolean)).toHaveLength(cls.parts.length);
+        // Drawing without touching auto-holds can never lose the dealt paying hand
+        const res = drawAndSettle(st, rng);
+        expect(res.payout).toBeGreaterThanOrEqual(dealtPayout);
+      } else {
+        sawNonPaying++;
+        expect(st.held).toEqual([false, false, false, false, false]);
+        drawAndSettle(st, rng);
+      }
+    }
+
+    expect(sawPaying).toBeGreaterThan(20);
+    expect(sawNonPaying).toBeGreaterThan(100);
+
+    // Find a paying hand and confirm the player can manually unhold an auto-held card
+    let foundPaying = false;
+    for (let i = 0; i < 200; i++) {
+      deal(st, BET, rng);
+      const heldIdx = st.held.findIndex(Boolean);
+      if (heldIdx >= 0) {
+        foundPaying = true;
+        toggleHold(st, heldIdx);
+        expect(st.held[heldIdx]).toBe(false);
+        toggleHold(st, heldIdx);
+        expect(st.held[heldIdx]).toBe(true);
+        break;
+      }
+    }
+    expect(foundPaying).toBe(true);
   });
 });
 

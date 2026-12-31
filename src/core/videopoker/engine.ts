@@ -7,7 +7,7 @@
  */
 import { Card, freshDeck } from '../cards';
 import { RNG, shuffle } from '../rng';
-import { classify, Classification } from './classify';
+import { autoHoldPayingHand, classify, Classification } from './classify';
 import { HandRank, PayTable, payoutFor } from './types';
 
 export type VideoPokerPhase = 'betting' | 'draw' | 'settled';
@@ -57,7 +57,7 @@ export function deal(state: VideoPokerState, coins: number, rng: RNG) {
   state.coins = coins;
   state.initial = deck.slice(0, 5);
   state.hand = [...state.initial];
-  state.held = [false, false, false, false, false];
+  state.held = autoHoldPayingHand(state.initial, state.table);
   state.drawn = [];
   state.result = null;
   state.finalClass = null;
@@ -110,6 +110,7 @@ export function drawAndSettle(state: VideoPokerState, rng: RNG): VideoPokerResul
 /** Convenience: play a whole hand with the given hold decision (for sims/tests). */
 export function playHandAuto(state: VideoPokerState, coins: number, rng: RNG, holds: (cards: Card[]) => number[]): VideoPokerResult {
   deal(state, coins, rng);
+  state.held = [false, false, false, false, false];
   for (const i of holds(state.initial)) state.held[i] = true;
   return drawAndSettle(state, rng);
 }

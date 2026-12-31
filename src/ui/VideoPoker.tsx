@@ -9,6 +9,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { mulberry32 } from '../core/rng';
+import { classify } from '../core/videopoker/classify';
 import { HandRank, JOB_BENEVOLENT, payoutFor } from '../core/videopoker/types';
 import {
   VideoPokerState,
@@ -98,10 +99,16 @@ export default function VideoPoker({
     adjust(-wager);
     deal(st, coins, mulberry32((Math.random() * 0xffffffff) >>> 0));
     sfx.deal();
+    const dealtCls = classify(st.initial);
+    const autoHeld = st.held.some(Boolean);
+    if (autoHeld) sfx.hold();
+    const dealtLabel = PAY_ROWS.find((r) => r.rank === dealtCls.hand)?.label;
     setMessage(
       settings.advisor && st.phase === 'draw'
         ? `Advisor suggests: ${describeHold(st.initial)}`
-        : 'SELECT CARDS TO HOLD, THEN PRESS DRAW',
+        : autoHeld && dealtLabel
+          ? `DEALT ${dealtLabel} — AUTO-HELD · PRESS DRAW OR ADJUST HOLDS`
+          : 'SELECT CARDS TO HOLD, THEN PRESS DRAW',
     );
     rerender();
   }

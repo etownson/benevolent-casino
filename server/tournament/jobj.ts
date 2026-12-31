@@ -15,7 +15,7 @@
  */
 import { Card, freshDeck } from '../../src/core/cards';
 import { shuffle } from '../../src/core/rng';
-import { classify } from '../../src/core/videopoker/classify';
+import { autoHoldPayingHand, classify } from '../../src/core/videopoker/classify';
 import { JOB_BENEVOLENT, payoutFor } from '../../src/core/videopoker/types';
 import { TJOBResult, TJOBState } from './types';
 
@@ -44,6 +44,8 @@ export function dealJOB(deck: Card[], coins: [number, number]): TJOBState {
     for (let i = 0; i < 5; i++) st.initial[p].push(drawCard(st, p));
   }
   st.hand = [[...st.initial[0]], [...st.initial[1]]];
+  const initialHold = autoHoldPayingHand(st.initial[0], JOB_BENEVOLENT);
+  st.held = [[...initialHold], [...initialHold]];
   return st;
 }
 

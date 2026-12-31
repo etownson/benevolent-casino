@@ -492,6 +492,55 @@ describe('jacks or better engine', () => {
     expect(st.drawn[0]).toHaveLength(0);
     expect(st.drawn[1]).toEqual(fillers);
   });
+
+  it('auto-holds cards in the highest paying hand on deal while keeping player holds independent', () => {
+    const makeDeckWithInitial = (initial: Card[]): Card[] => {
+      const used = new Set(initial);
+      return [...freshDeck().filter((c) => !used.has(c)), ...[...initial].reverse()];
+    };
+
+    // Dealt royal flush: all 5 auto-held; immediate settle pays the royal without manual setHolds.
+    const royal: Card[] = [51, 47, 43, 39, 35]; // A K Q J 10 of spades
+    const stRoyal = dealJOB(makeDeckWithInitial(royal), [5, 5]);
+    expect(stRoyal.held[0]).toEqual([true, true, true, true, true]);
+    expect(stRoyal.held[1]).toEqual([true, true, true, true, true]);
+    // Mutating player 1's holds must not affect player 0's auto-holds.
+    setHolds(stRoyal, 1, [false, false, false, false, false]);
+    expect(stRoyal.held[0]).toEqual([true, true, true, true, true]);
+    settleJOB(stRoyal);
+    expect(stRoyal.results![0].hand).toBe('royalFlush');
+    expect(stRoyal.results![0].payout).toBe(800 * 5);
+
+    // Dealt three of a kind (7♣ 7♦ 7♥ A♠ 2♣): auto-holds only the three 7s.
+    const trips: Card[] = [20, 21, 22, 51, 0];
+    const stTrips = dealJOB(makeDeckWithInitial(trips), [5, 5]);
+    expect(stTrips.held[0]).toEqual([true, true, true, false, false]);
+    expect(stTrips.held[1]).toEqual([true, true, true, false, false]);
+
+    // Dealt low pair (10♣ 10♦ A♠ K♥ Q♣): does not pay, auto-holds nothing.
+    const lowPair: Card[] = [32, 33, 51, 46, 40];
+    const stLow = dealJOB(makeDeckWithInitial(lowPair), [5, 5]);
+    expect(stLow.held[0]).toEqual([false, false, false, false, false]);
+    expect(stLow.held[1]).toEqual([false, false, false, false, false]);
+  });
+
+  it('exposes own auto-held cards in MatchView while keeping opponent auto-holds hidden until settle', () => {
+    // Find a seed whose first JoB hand is a paying hand.
+    let found = false;
+    for (let seed = 1; seed <= 200; seed++) {
+      const m = newMatch(seed, 1, 'jobj');
+      m.start();
+      const st = m.state.hand!.state as TJOBState;
+      if (st.held[0].some(Boolean)) {
+        found = true;
+        const v0 = m.view(0);
+        expect(v0.job!.hands[0].held).toEqual(st.held[0]);
+        expect(v0.job!.hands[1].held).toEqual(NO_HOLD);
+        break;
+      }
+    }
+    expect(found).toBe(true);
+  });
 });
 
 // --- seating / lifecycle ------------------------------------------------------------------------------

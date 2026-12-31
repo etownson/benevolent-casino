@@ -23,6 +23,7 @@ import {
   TOURNAMENT_WIN_PRIZE_PER_ROUND,
 } from '../net/protocol';
 import { HandResult } from '../core/blackjack/types';
+import { classify } from '../core/videopoker/classify';
 import { HandRank } from '../core/videopoker/types';
 import {
   bjSettleKey,
@@ -278,7 +279,10 @@ export default function Tournament({
     if (key === lastKeyRef.current) return;
     const prev = lastKeyRef.current;
     lastKeyRef.current = key;
-    if (view.phase === 'playing' && !prev.endsWith(':playing')) sfx.deal();
+    if (view.phase === 'playing' && !prev.endsWith(':playing')) {
+      sfx.deal();
+      if (view.job?.hands[view.you].held.some(Boolean)) sfx.hold();
+    }
     if (view.phase === 'settling' && view.job && prev.endsWith(':playing')) {
       const myHand = view.job.hands[view.you];
       const rank = myHand.result;
@@ -1116,6 +1120,12 @@ function JobBoard({
   const you = view.you;
   const settled = job.settled;
   const opp = (1 - you) as 0 | 1;
+  const dealtCls =
+    !settled && !job.hands[you].hidden && job.hands[you].cards.length === 5
+      ? classify(job.hands[you].cards)
+      : null;
+  const dealtPayingLabel =
+    dealtCls && dealtCls.hand !== 'highCard' ? HAND_LABEL[dealtCls.hand].toUpperCase() : null;
 
   const row = (p: 0 | 1, top: boolean) => {
     const h = job.hands[p];
@@ -1182,7 +1192,9 @@ function JobBoard({
             ? job.oppConfirmed
               ? 'SETTLING…'
               : `WAITING FOR ${view.players[opp].name.toUpperCase()} TO CONFIRM…`
-            : 'CLICK CARDS OR PRESS HOLD 1–5, THEN CONFIRM HOLDS'}
+            : dealtPayingLabel
+              ? `DEALT ${dealtPayingLabel} — AUTO-HELD · ADJUST HOLDS OR CONFIRM`
+              : 'CLICK CARDS OR PRESS HOLD 1–5, THEN CONFIRM HOLDS'}
       </div>
     </div>
   );

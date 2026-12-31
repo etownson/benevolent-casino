@@ -15,7 +15,7 @@
  *   (remaining 2,062,860 hands pay nothing)
  */
 import { Card, rank } from '../cards';
-import { HandRank } from './types';
+import { HandRank, PayTable, payoutFor } from './types';
 
 export interface Classification {
   hand: HandRank;
@@ -90,4 +90,18 @@ export function classify(cards: Card[]): Classification {
 /** True if the hand is a paying Jacks-or-Better-or-better hand. */
 export function isPayable(hand: HandRank): boolean {
   return hand !== 'highCard';
+}
+
+/**
+ * Auto-hold mask for the highest paying hand currently dealt.
+ * Holds only the cards comprising that paying hand (`classify(cards).parts`),
+ * or all `false` when the dealt hand does not pay.
+ */
+export function autoHoldPayingHand(cards: Card[], table?: PayTable): boolean[] {
+  const held = [false, false, false, false, false];
+  const cls = classify(cards);
+  if (!isPayable(cls.hand)) return held;
+  if (table && payoutFor(table, cls.hand, 1) <= 0) return held;
+  for (const i of cls.parts) held[i] = true;
+  return held;
 }
