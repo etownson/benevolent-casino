@@ -51,6 +51,8 @@ export interface PlayerProfile {
   lastMilestonePct: number;
   claimedTournaments: string[];
   familyFinaleSeen: boolean;
+  /** Whether the player has already viewed the comical BCC AI™ Autonomous Leisure briefing. */
+  aiIntroSeen: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +98,7 @@ export const DEFAULT_PROFILE: PlayerProfile = {
   lastMilestonePct: 0,
   claimedTournaments: [],
   familyFinaleSeen: false,
+  aiIntroSeen: false,
 };
 
 const KEY = 'benevolent-casino-v1';
@@ -267,6 +270,7 @@ export function loadPersisted(): Persisted {
           ? rawProfile.claimedTournaments.filter((x): x is string => typeof x === 'string').slice(-50)
           : [],
         familyFinaleSeen: Boolean(rawProfile.familyFinaleSeen),
+        aiIntroSeen: Boolean(rawProfile.aiIntroSeen),
       },
     };
   } catch {

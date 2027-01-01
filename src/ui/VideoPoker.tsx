@@ -18,8 +18,21 @@ import {
   makeState,
   toggleHold,
 } from '../core/videopoker/engine';
-import { adviseHolds, describeHoldIndices } from '../core/videopoker/strategy';
+import { adviseHolds, benevolentHolds, describeHoldIndices } from '../core/videopoker/strategy';
+import {
+  buildAiBrokeMessage,
+  buildAiDisengageMessage,
+  buildAlreadyAtMilestoneMessage,
+  chooseVideoPokerAutoWager,
+  clampVideoPokerWager,
+  getAiBigWinQuip,
+  getAiPropagandaLine,
+  getVpAutoTimings,
+  nextHoldToggleIndex,
+  vpAfterSettleDelayMs,
+} from './aiAutoPlay';
 import { MachineProps } from './types';
+import AiControlBanner from './AiControlBanner';
 import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
@@ -59,9 +72,22 @@ const HAND_TITLE: Record<HandRank, string> = {
   royalFlush: 'ROYAL FLUSH!!',
 };
 
+type AiVpBtn = 'deal' | 'draw' | 'hold-0' | 'hold-1' | 'hold-2' | 'hold-3' | 'hold-4';
+
 export default function VideoPoker({
   bankroll,
   screenName,
+  goalCredits,
+  rewardsClaimed,
+  milestoneReached,
+  overlayPaused,
+  aiIntroSeen,
+  autoStartAi = false,
+  onAutoStartConsumed,
+  onRequestAiIntro,
+  onAiMilestoneReached,
+  onOpenPrize,
+  showNotice,
   adjust,
   recordPlay,
   celebrate,
@@ -70,7 +96,7 @@ export default function VideoPoker({
 }: MachineProps) {
   const stRef = useRef<VideoPokerState | null>(null);
   if (!stRef.current) stRef.current = makeState(TABLE);
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const [coins, setCoins] = useState(5);
   const [denom, setDenom] = useState<number>(1);
   const [activeDenom, setActiveDenom] = useState<number>(1);
@@ -79,7 +105,24 @@ export default function VideoPoker({
   );
   const [showPlaque, setShowPlaque] = useState(false);
   const [flash, setFlash] = useState<string | null>(null);
+  const [aiActive, setAiActive] = useState(false);
+  const [aiAutoBet, setAiAutoBet] = useState(true);
+  const [aiHands, setAiHands] = useState(0);
+  const [aiActionText, setAiActionText] = useState('Initializing Autonomous Leisure™…');
+  const [aiPendingBtn, setAiPendingBtn] = useState<AiVpBtn | null>(null);
+  const [aiQuipIdx, setAiQuipIdx] = useState(() => Math.floor(Math.random() * 18));
+  const [aiWinQuip, setAiWinQuip] = useState<string | null>(null);
   const handNoRef = useRef(0);
+  const activeDenomRef = useRef(1);
+  const bankrollRef = useRef(bankroll);
+  bankrollRef.current = bankroll;
+  const aiActiveRef = useRef(aiActive);
+  aiActiveRef.current = aiActive;
+  const aiHandsRef = useRef(0);
+  const aiWinQuipIdxRef = useRef(0);
+  const vpScannedHandRef = useRef(-1);
+  const lastRebateRef = useRef(false);
+  const aiPaused = overlayPaused || showPlaque;
 
   const st = stRef.current;
   const rerender = () => setTick((t) => t + 1);
@@ -90,14 +133,22 @@ export default function VideoPoker({
   const effectiveCoins = Math.min(coins, Math.max(1, Math.floor(bankroll / denom)));
   const currentBet = coins * denom;
 
-  function doDeal() {
-    const wager = coins * denom;
-    if (coins < 1 || coins > TABLE.maxCoins || wager > bankroll) return;
+  function doDeal(overrideDenom?: number, overrideCoins?: number) {
+    const curBank = bankrollRef.current;
+    const d = overrideDenom ?? denom;
+    const c = overrideCoins ?? coins;
+    const wager = c * d;
+    if (c < 1 || c > TABLE.maxCoins || wager > curBank) return;
+    if (overrideDenom !== undefined && overrideDenom !== denom) setDenom(d);
+    if (overrideCoins !== undefined && overrideCoins !== coins) setCoins(c);
     handNoRef.current += 1;
-    setActiveDenom(denom);
+    vpScannedHandRef.current = -1;
+    activeDenomRef.current = d;
+    setActiveDenom(d);
+    setAiWinQuip(null);
     sfx.chip();
     adjust(-wager);
-    deal(st, coins, mulberry32((Math.random() * 0xffffffff) >>> 0));
+    deal(st, c, mulberry32((Math.random() * 0xffffffff) >>> 0));
     sfx.deal();
     const dealtCls = classify(st.initial);
     const autoHeld = st.held.some(Boolean);
@@ -125,12 +176,13 @@ export default function VideoPoker({
     if (st.phase !== 'draw') return;
     sfx.deal();
     const result = drawAndSettle(st, () => Math.random());
-    const d = activeDenom;
+    const d = activeDenomRef.current;
     const payoutCredits = result.payout * d;
     const netCredits = result.net * d;
 
     adjust(payoutCredits);
     const rec = recordPlay(netCredits);
+    lastRebateRef.current = Boolean(rec.blockEnded && rec.refund > 0);
     if (rec.blockEnded && rec.refund > 0) {
       adjust(rec.refund);
       sfx.rebate();
@@ -164,6 +216,17 @@ export default function VideoPoker({
       sfx.lose();
     }
 
+    if (aiActiveRef.current) {
+      aiHandsRef.current += 1;
+      setAiHands(aiHandsRef.current);
+      if (
+        result.hand !== 'highCard' &&
+        (result.hand !== 'pairJacksOrBetter' || aiHandsRef.current % 2 === 0)
+      ) {
+        setAiWinQuip(getAiBigWinQuip(aiWinQuipIdxRef.current++, screenName));
+      }
+    }
+
     setMessage(
       payoutCredits > 0
         ? `${HAND_TITLE[result.hand]} — PAID ${fmt(payoutCredits)} CR (${netCredits >= 0 ? '+' : ''}${fmt(netCredits)} NET)${rec.blockEnded ? ' · REBATE CLOSED' : ''}`
@@ -172,7 +235,7 @@ export default function VideoPoker({
     // Keep next deal immediately playable if bankroll dipped below current coins × denom
     const nextBankroll = Math.max(
       0,
-      bankroll + payoutCredits + (rec.blockEnded ? rec.refund : 0),
+      bankrollRef.current + payoutCredits + (rec.blockEnded ? rec.refund : 0),
     );
     if (nextBankroll >= 1 && coins * denom > nextBankroll) {
       const nextDenom = denom > nextBankroll ? 1 : denom;
@@ -183,13 +246,13 @@ export default function VideoPoker({
   }
 
   const suggested =
-    settings.advisor !== 'off' && st.phase === 'draw'
+    !aiActive && settings.advisor !== 'off' && st.phase === 'draw'
       ? adviseHolds(st.initial, settings.advisor, TABLE, st.coins)
       : [];
   const advisorPrefix =
     settings.advisor === 'benevolent' ? 'Benevolent advisor' : 'Basic advisor';
   const crtMessage =
-    settings.advisor !== 'off' && st.phase === 'draw'
+    !aiActive && settings.advisor !== 'off' && st.phase === 'draw'
       ? `${advisorPrefix}: ${describeHoldIndices(st.initial, suggested)}`
       : message;
   const displayCoins = st.phase === 'draw' ? st.coins : coins;
@@ -219,6 +282,7 @@ export default function VideoPoker({
 
   function selectDenom(d: number) {
     if (st.phase === 'draw' || d > bankroll) return;
+    if (aiActive) setAiAutoBet(false);
     sfx.chip();
     setDenom(d);
     if (coins * d > bankroll && bankroll >= d) {
@@ -235,25 +299,252 @@ export default function VideoPoker({
     selectDenom(next);
   }
 
+  function engageAiNow() {
+    aiHandsRef.current = 0;
+    vpScannedHandRef.current = -1;
+    setAiHands(0);
+    setAiWinQuip(null);
+    setAiPendingBtn(null);
+    setAiActionText('Autonomous Leisure™ online — preparing deal…');
+    setAiActive(true);
+    sfx.aiEngage();
+  }
+
+  function stopAiManual() {
+    setAiActive(false);
+    setAiPendingBtn(null);
+    setAiWinQuip(null);
+    vpScannedHandRef.current = -1;
+    sfx.aiDisengage();
+    setMessage(buildAiDisengageMessage(screenName, aiHandsRef.current));
+  }
+
+  function toggleAi() {
+    if (aiActive) {
+      stopAiManual();
+      return;
+    }
+    if (milestoneReached) {
+      showNotice(buildAlreadyAtMilestoneMessage(screenName, rewardsClaimed));
+      onOpenPrize();
+      return;
+    }
+    if (bankrollRef.current < 1) {
+      showNotice(buildAiBrokeMessage(screenName));
+      return;
+    }
+    if (!aiIntroSeen) {
+      onRequestAiIntro('videopoker', engageAiNow);
+      return;
+    }
+    engageAiNow();
+  }
+
+  // One-shot Floor launch into AI mode
+  useEffect(() => {
+    if (!autoStartAi) return;
+    onAutoStartConsumed?.();
+    if (milestoneReached) {
+      showNotice(buildAlreadyAtMilestoneMessage(screenName, rewardsClaimed));
+      onOpenPrize();
+      return;
+    }
+    if (bankrollRef.current < 1) {
+      showNotice(buildAiBrokeMessage(screenName));
+      return;
+    }
+    engageAiNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStartAi]);
+
+  // Immediately hand back control the moment the Awesome Prize milestone is reached.
+  useEffect(() => {
+    if (aiActive && milestoneReached) {
+      setAiActive(false);
+      setAiPendingBtn(null);
+      setAiWinQuip(null);
+      vpScannedHandRef.current = -1;
+      setMessage(
+        `🤖 BCC AI™ REACHED ${fmt(goalCredits)} CR! HANDING CONTROLS BACK TO YOU FOR YOUR AWESOME PRIZE!`,
+      );
+      onAiMilestoneReached(aiHandsRef.current);
+    }
+  }, [aiActive, milestoneReached, goalCredits, onAiMilestoneReached]);
+
+  // Rotate satirical AI lifestyle propaganda while active.
+  useEffect(() => {
+    if (!aiActive || aiPaused) return;
+    const id = window.setInterval(() => {
+      setAiQuipIdx((i) => i + 1);
+    }, 7500);
+    return () => window.clearInterval(id);
+  }, [aiActive, aiPaused]);
+
+  // Single-timer sequential AI Auto-Play engine for Benevolent Jacks or Better.
+  useEffect(() => {
+    if (!aiActive || aiPaused || milestoneReached) {
+      setAiPendingBtn(null);
+      return;
+    }
+    const cur = stRef.current;
+    if (!cur) return;
+
+    const timings = getVpAutoTimings(settings.turbo);
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const after = (ms: number, fn: () => void) => {
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (!cancelled) fn();
+      }, ms);
+    };
+
+    if (cur.phase === 'betting') {
+      const target = aiAutoBet
+        ? chooseVideoPokerAutoWager(bankroll)
+        : clampVideoPokerWager(denom, coins, bankroll);
+      if (!target) {
+        setAiActive(false);
+        setAiPendingBtn(null);
+        sfx.aiDisengage();
+        const brokeMsg = buildAiBrokeMessage(screenName);
+        setMessage(brokeMsg);
+        showNotice(brokeMsg);
+        return;
+      }
+      if (target.denom !== denom || target.coins !== coins) {
+        setDenom(target.denom);
+        setCoins(target.coins);
+        return;
+      }
+      setAiActionText(
+        `Dealing ${target.coins} × ${target.denom} CR (${fmt(target.coins * target.denom)} CR)…`,
+      );
+      after(Math.max(60, timings.beforeInitialDeal - timings.buttonFlashMs), () => {
+        setAiPendingBtn('deal');
+        after(timings.buttonFlashMs, () => {
+          setAiPendingBtn(null);
+          doDeal(target.denom, target.coins);
+        });
+      });
+    } else if (cur.phase === 'draw') {
+      const targetHolds = benevolentHolds(cur.initial, TABLE, cur.coins);
+      const holdDesc = describeHoldIndices(cur.initial, targetHolds);
+      const nextIdx = nextHoldToggleIndex(cur.held, targetHolds);
+
+      if (vpScannedHandRef.current !== handNoRef.current) {
+        setAiActionText('Scanning 5-card matrix…');
+        after(timings.afterDealScan, () => {
+          vpScannedHandRef.current = handNoRef.current;
+          setAiActionText(`Optimal hold: ${holdDesc}`);
+          if (nextIdx !== null) {
+            setAiPendingBtn(`hold-${nextIdx}` as AiVpBtn);
+            after(timings.betweenHoldToggles, () => {
+              setAiPendingBtn(null);
+              doToggle(nextIdx);
+            });
+          } else {
+            after(Math.max(60, timings.noToggleBeforeDraw - timings.buttonFlashMs), () => {
+              setAiPendingBtn('draw');
+              after(timings.buttonFlashMs, () => {
+                setAiPendingBtn(null);
+                doDraw();
+              });
+            });
+          }
+        });
+      } else if (nextIdx !== null) {
+        setAiActionText(`Optimal hold: ${holdDesc}`);
+        setAiPendingBtn(`hold-${nextIdx}` as AiVpBtn);
+        after(timings.betweenHoldToggles, () => {
+          setAiPendingBtn(null);
+          doToggle(nextIdx);
+        });
+      } else {
+        setAiActionText(`${holdDesc} → DRAW`);
+        after(Math.max(60, timings.afterHoldsBeforeDraw - timings.buttonFlashMs), () => {
+          setAiPendingBtn('draw');
+          after(timings.buttonFlashMs, () => {
+            setAiPendingBtn(null);
+            doDraw();
+          });
+        });
+      }
+    } else if (cur.phase === 'settled') {
+      const target = aiAutoBet
+        ? chooseVideoPokerAutoWager(bankroll)
+        : clampVideoPokerWager(denom, coins, bankroll);
+      if (!target) {
+        setAiActive(false);
+        setAiPendingBtn(null);
+        sfx.aiDisengage();
+        const brokeMsg = buildAiBrokeMessage(screenName);
+        setMessage(brokeMsg);
+        showNotice(brokeMsg);
+        return;
+      }
+      const settledHand = cur.result?.hand ?? 'highCard';
+      const delay = vpAfterSettleDelayMs(settledHand, lastRebateRef.current, settings.turbo);
+      setAiActionText(
+        settledHand !== 'highCard'
+          ? 'Letting win resonate on your behalf…'
+          : 'Preparing next optimal deal…',
+      );
+      after(Math.max(120, delay - timings.buttonFlashMs), () => {
+        setAiPendingBtn('deal');
+        after(timings.buttonFlashMs, () => {
+          setAiPendingBtn(null);
+          const fresh = aiAutoBet
+            ? chooseVideoPokerAutoWager(bankrollRef.current)
+            : clampVideoPokerWager(denom, coins, bankrollRef.current);
+          if (fresh) doDeal(fresh.denom, fresh.coins);
+        });
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    aiActive,
+    aiPaused,
+    milestoneReached,
+    tick,
+    bankroll,
+    denom,
+    coins,
+    aiAutoBet,
+    settings.turbo,
+  ]);
+
   useHotkeys(
     showPlaque
       ? { escape: () => setShowPlaque(false) }
-      : {
-          space: primaryAction,
-          enter: primaryAction,
-          m: () => {
-            if (st.phase !== 'draw' && TABLE.maxCoins * denom <= bankroll) {
-              sfx.chip();
-              setCoins(TABLE.maxCoins);
-            }
+      : aiActive
+        ? {
+            a: stopAiManual,
+            escape: stopAiManual,
+          }
+        : {
+            a: toggleAi,
+            space: primaryAction,
+            enter: primaryAction,
+            m: () => {
+              if (st.phase !== 'draw' && TABLE.maxCoins * denom <= bankroll) {
+                sfx.chip();
+                setCoins(TABLE.maxCoins);
+              }
+            },
+            '1': () => numberKey(1),
+            '2': () => numberKey(2),
+            '3': () => numberKey(3),
+            '4': () => numberKey(4),
+            '5': () => numberKey(5),
+            escape: onExit,
           },
-          '1': () => numberKey(1),
-          '2': () => numberKey(2),
-          '3': () => numberKey(3),
-          '4': () => numberKey(4),
-          '5': () => numberKey(5),
-          escape: onExit,
-        },
   );
 
   const deck = (
@@ -263,15 +554,21 @@ export default function VideoPoker({
         {[0, 1, 2, 3, 4].map((i) => {
           const isHeld = st.phase === 'draw' && st.held[i];
           const isSuggested = suggested.includes(i) && st.phase === 'draw';
+          const isAiTarget = aiPendingBtn === `hold-${i}`;
           return (
             <button
               key={i}
               type="button"
               className={`cab-btn cab-btn-hold${isHeld ? ' cab-btn-hold-on' : ''}${
                 st.phase === 'draw' ? ' cab-btn-hold-ready' : ''
-              }${isSuggested ? ' cab-btn-advised' : ''}`}
+              }${isSuggested ? ' cab-btn-advised' : ''}${
+                aiActive && st.phase === 'draw' ? ' cab-btn-ai-locked' : ''
+              }${isAiTarget ? ' cab-btn-ai-target' : ''}`}
               disabled={st.phase !== 'draw'}
-              onClick={() => doToggle(i)}
+              aria-disabled={aiActive || st.phase !== 'draw' || undefined}
+              onClick={() => {
+                if (!aiActive) doToggle(i);
+              }}
             >
               <span className="cab-btn-label">{isHeld ? 'HELD' : 'HOLD'}</span>
               <span className="keycap cab-btn-key">{i + 1}</span>
@@ -307,6 +604,7 @@ export default function VideoPoker({
                 className={`cab-btn cab-btn-coin${coins === n ? ' cab-btn-coin-on' : ''}`}
                 disabled={st.phase === 'draw' || n * denom > bankroll}
                 onClick={() => {
+                  if (aiActive) setAiAutoBet(false);
                   sfx.click();
                   setCoins(n);
                 }}
@@ -319,6 +617,7 @@ export default function VideoPoker({
               className="cab-btn cab-btn-sm cab-btn-gold"
               disabled={st.phase === 'draw' || TABLE.maxCoins * denom > bankroll}
               onClick={() => {
+                if (aiActive) setAiAutoBet(false);
                 sfx.chip();
                 setCoins(TABLE.maxCoins);
               }}
@@ -331,8 +630,13 @@ export default function VideoPoker({
         {st.phase === 'draw' ? (
           <button
             type="button"
-            className="cab-btn cab-btn-hero cab-btn-deal vp-action-btn"
-            onClick={doDraw}
+            className={`cab-btn cab-btn-hero cab-btn-deal vp-action-btn${
+              aiActive ? ' cab-btn-ai-locked' : ''
+            }${aiPendingBtn === 'draw' ? ' cab-btn-ai-target' : ''}`}
+            aria-disabled={aiActive || undefined}
+            onClick={() => {
+              if (!aiActive) doDraw();
+            }}
           >
             <span className="cab-btn-hero-main">DRAW</span>
             <span className="keycap cab-btn-key">SPACE</span>
@@ -340,9 +644,14 @@ export default function VideoPoker({
         ) : (
           <button
             type="button"
-            className="cab-btn cab-btn-hero cab-btn-deal vp-action-btn"
-            disabled={currentBet > bankroll || effectiveCoins < 1}
-            onClick={doDeal}
+            className={`cab-btn cab-btn-hero cab-btn-deal vp-action-btn${
+              aiActive ? ' cab-btn-ai-locked' : ''
+            }${aiPendingBtn === 'deal' ? ' cab-btn-ai-target' : ''}`}
+            disabled={!aiActive && (currentBet > bankroll || effectiveCoins < 1)}
+            aria-disabled={aiActive || undefined}
+            onClick={() => {
+              if (!aiActive) doDeal();
+            }}
           >
             <span className="cab-btn-hero-main">DEAL</span>
             <span className="cab-btn-hero-sub">{fmt(currentBet)} CR</span>
@@ -352,6 +661,8 @@ export default function VideoPoker({
       </div>
     </div>
   );
+
+  const aiPropaganda = aiWinQuip ?? getAiPropagandaLine(aiQuipIdx, screenName);
 
   return (
     <div className="table-page">
@@ -363,8 +674,47 @@ export default function VideoPoker({
         onOpenPlaque={() => setShowPlaque(true)}
         plaqueLabel="SEE PAYS"
         winActive={isWin}
+        aiActive={aiActive}
         screenName={screenName}
         machineSerial="BCC-GK-800"
+        headerStrip={
+          aiActive ? (
+            <AiControlBanner
+              handsPlayed={aiHands}
+              actionText={aiActionText}
+              propagandaLine={aiPropaganda}
+              isWinQuip={Boolean(aiWinQuip)}
+              paused={aiPaused}
+              autoBet={aiAutoBet}
+              wagerLabel={`${displayCoins}×${displayDenom} (${fmt(displayCoins * displayDenom)} CR)`}
+              bankroll={bankroll}
+              goalCredits={goalCredits}
+              rewardsClaimed={rewardsClaimed}
+              onToggleAutoBet={() => {
+                sfx.click();
+                setAiAutoBet((v) => !v);
+              }}
+              onOpenBrochure={() => onRequestAiIntro('info')}
+              onStop={stopAiManual}
+            />
+          ) : undefined
+        }
+        extraHeaderRight={
+          <button
+            type="button"
+            className={`cab-bezel-btn cab-bezel-ai${aiActive ? ' cab-bezel-ai-on' : ''}`}
+            onClick={toggleAi}
+            title={
+              aiActive
+                ? 'Stop Benevolence AI™ Auto-Play (A)'
+                : 'Let Benevolence AI™ play Video Poker for you (A)'
+            }
+          >
+            <span className="cab-bezel-ai-led" aria-hidden="true" />
+            {aiActive ? '🤖 AI ON' : '🤖 AI AUTO'}
+            <span className="keycap cab-bezel-key">A</span>
+          </button>
+        }
         meters={{
           win: lastPaid,
           winLabel: 'PAID',
@@ -443,9 +793,14 @@ export default function VideoPoker({
                   type="button"
                   className={`vp-slot${st.held[i] ? ' vp-held' : ''}${
                     suggested.includes(i) && st.phase === 'draw' ? ' vp-suggested' : ''
-                  }${isDrawn ? ' vp-new' : ''}`}
-                  onClick={() => doToggle(i)}
+                  }${isDrawn ? ' vp-new' : ''}${
+                    aiPendingBtn === `hold-${i}` ? ' vp-slot-ai-target' : ''
+                  }`}
+                  onClick={() => {
+                    if (!aiActive) doToggle(i);
+                  }}
                   disabled={st.phase !== 'draw'}
+                  aria-disabled={aiActive || st.phase !== 'draw' || undefined}
                 >
                   <span className={`vp-hold-pill${st.held[i] ? ' vp-hold-pill-on' : ''}`}>
                     {st.held[i] ? 'HELD' : st.phase === 'draw' ? 'HOLD' : ''}

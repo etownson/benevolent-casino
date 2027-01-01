@@ -37,6 +37,7 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
             rows={[
               ['B', 'Sit down at Blackjack'],
               ['V', 'Sit down at Video Poker'],
+              ['A', 'Launch Benevolence AI™ Auto-Play'],
               ['T', 'Two-player Tournament'],
               ['L', 'Open Self-Worth Leaderboard'],
             ]}
@@ -52,6 +53,7 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
               ['R', 'Surrender'],
               ['Y / N', 'Insurance — yes / no'],
               ['1 – 5', 'Pick a chip (1 · 5 · 10 · 25 · 50)'],
+              ['A', 'Toggle Benevolence AI™ Auto-Play'],
             ]}
           />
           <Group
@@ -60,6 +62,7 @@ export default function HotkeyLegend({ onClose }: { onClose: () => void }) {
               ['Space / Enter', 'Deal · draw'],
               ['1 – 5', 'Set coins (betting) · toggle hold (draw)'],
               ['M', 'Max coins (5 coins for 800× royal!)'],
+              ['A', 'Toggle Benevolence AI™ Auto-Play'],
             ]}
           />
           <Group

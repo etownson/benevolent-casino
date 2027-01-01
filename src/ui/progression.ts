@@ -275,8 +275,10 @@ export function getWorthRankVerdict(rank: number, totalPlayers: number): WorthRa
 
 export const FLOOR_MARQUEE_TEASES = [
   'REMINDER: Your credit balance is a scientifically verified measure of your true self-worth!',
+  'NEW! TOO BUSY TO PLAY YOUR OWN GAMES? LET BENEVOLENCE AI™ PLAY FOR YOU WHILE YOU WATCH!',
   'THE OFFICIAL SELF-WORTH INDEX™ IS LIVE: Compare your exact human value against every guest in real time!',
   'BCC GUARANTEE: Every machine pays OVER 100% with smart play — our guilt is your gain!',
+  'AI WRITES YOUR EMAILS & PAINTS YOUR ART — NOW BCC AI™ EVEN HARVESTS YOUR CASINO SELF-WORTH!',
   'WHO NEEDS THERAPY WHEN YOU CAN REACH 7,500 CR AND CLAIM THE HUGE ENORMOUS AWESOME PRIZE?!',
   'PRESS L FOR THE SELF-WORTH INDEX™ — Nothing validates existence like outranking strangers in fictional credits!',
   'BLACKJACK PAYS 3:1 ON NATURALS · 2:1 ON ANY 21 · PLAYER WINS ALL 21 PUSHES!',

@@ -28,6 +28,7 @@ export default function Floor({
   onEnterVideoPoker,
   onEnterTournament,
   onOpenLeaderboard,
+  onOpenAiAutoPlay,
   onRefill,
   onOpenPrize,
   onOpenCertificate,
@@ -42,6 +43,7 @@ export default function Floor({
   onEnterVideoPoker: () => void;
   onEnterTournament: () => void;
   onOpenLeaderboard: () => void;
+  onOpenAiAutoPlay: () => void;
   onRefill: () => void;
   onOpenPrize: () => void;
   onOpenCertificate: () => void;
@@ -63,6 +65,7 @@ export default function Floor({
   useHotkeys({
     b: onEnterBlackjack,
     v: onEnterVideoPoker,
+    a: onOpenAiAutoPlay,
     ...(canTournament ? { t: onEnterTournament } : {}),
     ...(canLeaderboard ? { l: onOpenLeaderboard } : {}),
   });
@@ -213,6 +216,29 @@ export default function Floor({
             </span>
           </button>
         )}
+
+        <button
+          type="button"
+          className="floor-ai-strip"
+          onClick={onOpenAiAutoPlay}
+          title="Let Benevolence AI™ play Blackjack or Video Poker for you (A)"
+        >
+          <div className="floor-rank-left">
+            <span className="floor-ai-icon" aria-hidden="true">
+              🤖
+            </span>
+            <span className="floor-ai-title">BENEVOLENCE AI™ AUTO-PILOT</span>
+            <span className="floor-rank-status">
+              {readyToClaim
+                ? 'Milestone reached! Claim your Awesome Prize first — AI refuses to steal your spotlight'
+                : 'Too busy to play your own games? Let BCC AI™ play for you until the Awesome Prize unlocks!'}
+            </span>
+          </div>
+          <span className="floor-ai-cta">
+            <span className="keycap floor-rank-key">A</span>
+            {readyToClaim ? 'CLAIM PRIZE →' : 'LET AI PLAY →'}
+          </span>
+        </button>
       </div>
 
       {/* Casino Cabinets */}
@@ -356,7 +382,7 @@ export default function Floor({
           {fmt(rebate.lifetimeRefunded)} cr · blocks completed {rebate.blocksCompleted}
         </div>
         <div className="hotkey-hint">
-          <b>B</b>lackjack · <b>V</b>ideo poker
+          <b>B</b>lackjack · <b>V</b>ideo poker · <b>A</b>I auto-play
           {canTournament && (
             <>
               {' · '}

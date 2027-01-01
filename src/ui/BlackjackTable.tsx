@@ -24,7 +24,22 @@ import {
   takeInsurance,
 } from '../core/blackjack/engine';
 import { adviseBlackjack, insuranceAdvice } from '../core/blackjack/strategy';
+import {
+  BjWinOutcome,
+  bjAfterSettleDelayMs,
+  buildAiBrokeMessage,
+  buildAiDisengageMessage,
+  buildAlreadyAtMilestoneMessage,
+  chooseBlackjackAutoAction,
+  chooseBlackjackAutoBet,
+  clampBlackjackBet,
+  describeBlackjackMove,
+  getAiBigWinQuip,
+  getAiPropagandaLine,
+  getBjAutoTimings,
+} from './aiAutoPlay';
 import { MachineProps } from './types';
+import AiControlBanner from './AiControlBanner';
 import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
 import PaytablePlaque from './PaytablePlaque';
@@ -66,6 +81,17 @@ function formatTrue(tc: number): string {
 export default function BlackjackTable({
   bankroll,
   screenName,
+  goalCredits,
+  rewardsClaimed,
+  milestoneReached,
+  overlayPaused,
+  aiIntroSeen,
+  autoStartAi = false,
+  onAutoStartConsumed,
+  onRequestAiIntro,
+  onAiMilestoneReached,
+  onOpenPrize,
+  showNotice,
   adjust,
   recordPlay,
   celebrate,
@@ -77,7 +103,7 @@ export default function BlackjackTable({
     stRef.current = makeState(DEFAULT_BJ_CONFIG);
     bindRng(stRef.current, () => Math.random());
   }
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const [bet, setBet] = useState(() => Math.min(10, Math.max(1, Math.floor(bankroll))));
   const [insurancePrompt, setInsurancePrompt] = useState(false);
   const [message, setMessage] = useState(
@@ -87,10 +113,29 @@ export default function BlackjackTable({
   const [flash, setFlash] = useState<string | null>(null);
   const [lastPaid, setLastPaid] = useState(0);
   const [lastWon, setLastWon] = useState(false);
+  const [naturalPending, setNaturalPending] = useState(false);
+  const [aiActive, setAiActive] = useState(false);
+  const [aiAutoBet, setAiAutoBet] = useState(true);
+  const [aiHands, setAiHands] = useState(0);
+  const [aiActionText, setAiActionText] = useState('Initializing Autonomous Leisure™…');
+  const [aiPendingBtn, setAiPendingBtn] = useState<
+    'deal' | 'next' | 'ins-no' | BlackjackAction | null
+  >(null);
+  const [aiQuipIdx, setAiQuipIdx] = useState(() => Math.floor(Math.random() * 18));
+  const [aiWinQuip, setAiWinQuip] = useState<string | null>(null);
   const roundNo = useRef(0);
   const deductedRef = useRef(0);
   const autoStandTimerRef = useRef<number | null>(null);
   const countRef = useRef({ counter: new HiLoCounter(), round: -1, fed: new Set<Card>() });
+  const bankrollRef = useRef(bankroll);
+  bankrollRef.current = bankroll;
+  const aiActiveRef = useRef(aiActive);
+  aiActiveRef.current = aiActive;
+  const aiHandsRef = useRef(0);
+  const aiWinQuipIdxRef = useRef(0);
+  const lastOutcomeRef = useRef<BjWinOutcome>('loss');
+  const lastRebateRef = useRef(false);
+  const aiPaused = overlayPaused || showPlaque;
 
   useEffect(() => {
     preloadVideoPokerAudio();
@@ -146,30 +191,55 @@ export default function BlackjackTable({
       (h) => h.result === 'win' && handValue(h).total === 21,
     );
     const totalWagered = deductedRef.current || bet;
+    let outcome: BjWinOutcome;
 
     if (hasNaturalBJ) {
+      outcome = 'natural_bj';
       sfx.blackjack();
       celebrate('big', 'NATURAL BLACKJACK · 3:1!', `+${fmt(net)} CR`);
     } else if (hasTwentyOneWin && net > 0) {
       if (net >= totalWagered * 2) {
+        outcome = 'big_win';
         sfx.blackjackBigWin();
         celebrate('big', 'SUPER 21 · 2:1!', `+${fmt(net)} CR`);
       } else {
+        outcome = 'twenty_one';
         sfx.blackjack21();
         celebrate('medium', '21! PAYS 2 TO 1!', `+${fmt(net)} CR`);
       }
     } else if (net >= totalWagered * 2 && net > 0) {
+      outcome = 'big_win';
       sfx.blackjackBigWin();
       celebrate('big', 'BIG TABLE WIN!', `+${fmt(net)} CR`);
     } else if (net > 0) {
+      outcome = 'win';
       sfx.blackjackWin();
       celebrate('small', 'WINNER!', `+${fmt(net)} CR`);
     } else if (net === 0) {
+      outcome = 'push';
       sfx.push();
     } else if (results.every((r) => r === 'bust')) {
+      outcome = 'loss';
       sfx.bust();
     } else {
+      outcome = 'loss';
       sfx.lose();
+    }
+
+    lastOutcomeRef.current = outcome;
+    lastRebateRef.current = Boolean(rec.blockEnded && rec.refund > 0);
+
+    if (aiActiveRef.current) {
+      aiHandsRef.current += 1;
+      setAiHands(aiHandsRef.current);
+      if (
+        outcome === 'natural_bj' ||
+        outcome === 'big_win' ||
+        outcome === 'twenty_one' ||
+        (outcome === 'win' && aiHandsRef.current % 2 === 0)
+      ) {
+        setAiWinQuip(getAiBigWinQuip(aiWinQuipIdxRef.current++, screenName));
+      }
     }
 
     const detail = st.lastEvent?.type === 'settle' ? st.lastEvent.detail.join(' · ') : '';
@@ -179,15 +249,22 @@ export default function BlackjackTable({
     rerender();
   }
 
-  function doDeal() {
-    if (bet < 1 || bet > bankroll || st.phase === 'player') return;
+  function doDeal(overrideBet?: number) {
+    const curBank = bankrollRef.current;
+    const wager = overrideBet ?? bet;
+    if (wager < 1 || wager > curBank || st.phase === 'player') return;
+    if (overrideBet !== undefined && overrideBet !== bet) {
+      setBet(wager);
+    }
     sfx.chip();
     setLastPaid(0);
     setLastWon(false);
-    adjust(-bet);
-    deductedRef.current = bet;
+    setAiWinQuip(null);
+    setNaturalPending(false);
+    adjust(-wager);
+    deductedRef.current = wager;
     roundNo.current += 1;
-    dealRound(st, bet);
+    dealRound(st, wager);
     sfx.deal();
     setInsurancePrompt(false);
     if (dealerShowsAce(st)) {
@@ -201,8 +278,9 @@ export default function BlackjackTable({
 
   function afterDeal(tookInsurance: boolean) {
     const st = stRef.current!;
-    const insCost = Math.floor(bet / 2);
-    if (tookInsurance && insCost > 0 && insCost <= bankroll) {
+    const curBank = bankrollRef.current;
+    const insCost = Math.floor(deductedRef.current / 2);
+    if (tookInsurance && insCost > 0 && insCost <= curBank) {
       adjust(-insCost);
       deductedRef.current += insCost;
       takeInsurance(st, insCost);
@@ -221,10 +299,12 @@ export default function BlackjackTable({
     }
     if (r.playerBlackjack) {
       setMessage('NATURAL BLACKJACK! PAYING 3:1…');
+      setNaturalPending(true);
       rerender();
       if (autoStandTimerRef.current !== null) window.clearTimeout(autoStandTimerRef.current);
       autoStandTimerRef.current = window.setTimeout(() => {
         autoStandTimerRef.current = null;
+        setNaturalPending(false);
         if (stRef.current?.phase === 'player') {
           act(stRef.current, 'stand');
           finalizeRound();
@@ -241,7 +321,7 @@ export default function BlackjackTable({
     if (st.phase !== 'player') return;
     const hand = st.playerHands[st.activeHand];
     if (action === 'double' || action === 'split') {
-      if (hand.bet > bankroll) {
+      if (hand.bet > bankrollRef.current) {
         setMessage(`Not enough credits to ${action}.`);
         return;
       }
@@ -270,7 +350,9 @@ export default function BlackjackTable({
     st.dealerBlackjack = false;
     st.lastEvent = null;
     setLastWon(false);
-    setBet((cur) => (bankroll >= 1 ? Math.max(1, Math.min(cur, Math.floor(bankroll))) : cur));
+    setNaturalPending(false);
+    const curBank = bankrollRef.current;
+    setBet((cur) => (curBank >= 1 ? Math.max(1, Math.min(cur, Math.floor(curBank))) : cur));
     setMessage('SELECT CHIP DENOMINATION & PRESS DEAL');
     rerender();
   }
@@ -284,16 +366,209 @@ export default function BlackjackTable({
 
   function pickChip(v: number) {
     if (insurancePrompt || st.phase !== 'betting' || v > bankroll) return;
+    if (aiActive) setAiAutoBet(false);
     sfx.chip();
     setBet(v);
   }
 
+  function engageAiNow() {
+    aiHandsRef.current = 0;
+    setAiHands(0);
+    setAiWinQuip(null);
+    setAiPendingBtn(null);
+    setAiActionText('Autonomous Leisure™ online — preparing deal…');
+    setAiActive(true);
+    sfx.aiEngage();
+  }
+
+  function stopAiManual() {
+    setAiActive(false);
+    setAiPendingBtn(null);
+    setAiWinQuip(null);
+    sfx.aiDisengage();
+    setMessage(buildAiDisengageMessage(screenName, aiHandsRef.current));
+  }
+
+  function toggleAi() {
+    if (aiActive) {
+      stopAiManual();
+      return;
+    }
+    if (milestoneReached) {
+      showNotice(buildAlreadyAtMilestoneMessage(screenName, rewardsClaimed));
+      onOpenPrize();
+      return;
+    }
+    if (bankrollRef.current < 1) {
+      showNotice(buildAiBrokeMessage(screenName));
+      return;
+    }
+    if (!aiIntroSeen) {
+      onRequestAiIntro('blackjack', engageAiNow);
+      return;
+    }
+    engageAiNow();
+  }
+
+  // One-shot Floor launch into AI mode
+  useEffect(() => {
+    if (!autoStartAi) return;
+    onAutoStartConsumed?.();
+    if (milestoneReached) {
+      showNotice(buildAlreadyAtMilestoneMessage(screenName, rewardsClaimed));
+      onOpenPrize();
+      return;
+    }
+    if (bankrollRef.current < 1) {
+      showNotice(buildAiBrokeMessage(screenName));
+      return;
+    }
+    engageAiNow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoStartAi]);
+
+  // Immediately hand back control the moment the Awesome Prize milestone is reached.
+  useEffect(() => {
+    if (aiActive && milestoneReached) {
+      setAiActive(false);
+      setAiPendingBtn(null);
+      setAiWinQuip(null);
+      setMessage(
+        `🤖 BCC AI™ REACHED ${fmt(goalCredits)} CR! HANDING CONTROLS BACK TO YOU FOR YOUR AWESOME PRIZE!`,
+      );
+      onAiMilestoneReached(aiHandsRef.current);
+    }
+  }, [aiActive, milestoneReached, goalCredits, onAiMilestoneReached]);
+
+  // Rotate satirical AI lifestyle propaganda while active.
+  useEffect(() => {
+    if (!aiActive || aiPaused) return;
+    const id = window.setInterval(() => {
+      setAiQuipIdx((i) => i + 1);
+    }, 7500);
+    return () => window.clearInterval(id);
+  }, [aiActive, aiPaused]);
+
+  // Single-timer sequential AI Auto-Play engine for Benevolent Blackjack.
+  useEffect(() => {
+    if (!aiActive || aiPaused || milestoneReached) {
+      setAiPendingBtn(null);
+      return;
+    }
+    const cur = stRef.current;
+    if (!cur) return;
+
+    const timings = getBjAutoTimings(settings.turbo);
+    let timerId: number | null = null;
+    let cancelled = false;
+
+    const after = (ms: number, fn: () => void) => {
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        if (!cancelled) fn();
+      }, ms);
+    };
+
+    if (naturalPending) {
+      setAiActionText('Natural Blackjack! Collecting 3:1…');
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (insurancePrompt) {
+      setAiActionText('Dealer Ace · Declining Insurance (−EV)');
+      after(Math.max(80, timings.insuranceDecision - timings.buttonFlashMs), () => {
+        setAiPendingBtn('ins-no');
+        after(timings.buttonFlashMs, () => {
+          setAiPendingBtn(null);
+          afterDeal(false);
+        });
+      });
+    } else if (cur.phase === 'betting') {
+      const targetBet = aiAutoBet
+        ? chooseBlackjackAutoBet(bankroll)
+        : clampBlackjackBet(bet, bankroll);
+      if (targetBet < 1) {
+        setAiActive(false);
+        setAiPendingBtn(null);
+        sfx.aiDisengage();
+        const brokeMsg = buildAiBrokeMessage(screenName);
+        setMessage(brokeMsg);
+        showNotice(brokeMsg);
+        return;
+      }
+      if (targetBet !== bet) {
+        setBet(targetBet);
+        return;
+      }
+      const waitMs =
+        aiHandsRef.current === 0 ? timings.beforeInitialDeal : timings.bettingBreath;
+      setAiActionText(`Dealing ${fmt(targetBet)} CR hand…`);
+      after(Math.max(60, waitMs - timings.buttonFlashMs), () => {
+        setAiPendingBtn('deal');
+        after(timings.buttonFlashMs, () => {
+          setAiPendingBtn(null);
+          doDeal(targetBet);
+        });
+      });
+    } else if (cur.phase === 'player') {
+      const action = chooseBlackjackAutoAction(cur, bankroll);
+      const moveDesc = describeBlackjackMove(cur, action);
+      setAiActionText('Evaluating optimal play…');
+      after(timings.beforeActionHighlight, () => {
+        setAiActionText(moveDesc);
+        setAiPendingBtn(action);
+        after(timings.actionHighlightHold, () => {
+          setAiPendingBtn(null);
+          doAct(action);
+        });
+      });
+    } else if (cur.phase === 'settling') {
+      const delay = bjAfterSettleDelayMs(
+        lastOutcomeRef.current,
+        lastRebateRef.current,
+        settings.turbo,
+      );
+      const isWin = lastOutcomeRef.current !== 'loss' && lastOutcomeRef.current !== 'push';
+      setAiActionText(
+        isWin ? 'Letting win resonate on your behalf…' : 'Clearing felt for next hand…',
+      );
+      after(Math.max(120, delay - timings.buttonFlashMs), () => {
+        setAiPendingBtn('next');
+        after(timings.buttonFlashMs, () => {
+          setAiPendingBtn(null);
+          sfx.click();
+          nextHand();
+        });
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    aiActive,
+    aiPaused,
+    milestoneReached,
+    tick,
+    insurancePrompt,
+    naturalPending,
+    bankroll,
+    bet,
+    aiAutoBet,
+    settings.turbo,
+  ]);
+
   const actions = st.phase === 'player' ? legalActions(st) : [];
   const advice =
-    settings.advisor !== 'off' && st.phase === 'player'
+    !aiActive && settings.advisor !== 'off' && st.phase === 'player'
       ? adviseBlackjack(st, settings.advisor)
       : null;
-  const insAdvice = settings.advisor !== 'off' && insurancePrompt ? insuranceAdvice() : null;
+  const insAdvice =
+    !aiActive && settings.advisor !== 'off' && insurancePrompt ? insuranceAdvice() : null;
   const advisorModeLabel =
     settings.advisor === 'benevolent' ? 'Benevolent Strategy' : 'Basic Strategy';
   const dealerVisibleCards: Card[] =
@@ -327,27 +602,33 @@ export default function BlackjackTable({
   useHotkeys(
     showPlaque
       ? { escape: () => setShowPlaque(false) }
-      : {
-          space: primaryAction,
-          enter: primaryAction,
-          h: () => tryAct('hit'),
-          s: () => tryAct('stand'),
-          d: () => tryAct('double'),
-          p: () => tryAct('split'),
-          r: () => tryAct('surrender'),
-          y: () => {
-            if (insurancePrompt) afterDeal(true);
+      : aiActive
+        ? {
+            a: stopAiManual,
+            escape: stopAiManual,
+          }
+        : {
+            a: toggleAi,
+            space: primaryAction,
+            enter: primaryAction,
+            h: () => tryAct('hit'),
+            s: () => tryAct('stand'),
+            d: () => tryAct('double'),
+            p: () => tryAct('split'),
+            r: () => tryAct('surrender'),
+            y: () => {
+              if (insurancePrompt) afterDeal(true);
+            },
+            n: () => {
+              if (insurancePrompt) afterDeal(false);
+            },
+            '1': () => pickChip(CHIPS[0]),
+            '2': () => pickChip(CHIPS[1]),
+            '3': () => pickChip(CHIPS[2]),
+            '4': () => pickChip(CHIPS[3]),
+            '5': () => pickChip(CHIPS[4]),
+            escape: onExit,
           },
-          n: () => {
-            if (insurancePrompt) afterDeal(false);
-          },
-          '1': () => pickChip(CHIPS[0]),
-          '2': () => pickChip(CHIPS[1]),
-          '3': () => pickChip(CHIPS[2]),
-          '4': () => pickChip(CHIPS[3]),
-          '5': () => pickChip(CHIPS[4]),
-          escape: onExit,
-        },
   );
 
   const deck = (
@@ -374,9 +655,14 @@ export default function BlackjackTable({
 
           <button
             type="button"
-            className="cab-btn cab-btn-hero cab-btn-deal"
-            disabled={bet < 1 || bet > bankroll}
-            onClick={doDeal}
+            className={`cab-btn cab-btn-hero cab-btn-deal${aiActive ? ' cab-btn-ai-locked' : ''}${
+              aiPendingBtn === 'deal' ? ' cab-btn-ai-target' : ''
+            }`}
+            disabled={!aiActive && (bet < 1 || bet > bankroll)}
+            aria-disabled={aiActive || undefined}
+            onClick={() => {
+              if (!aiActive) doDeal();
+            }}
           >
             <span className="cab-btn-hero-main">DEAL</span>
             <span className="cab-btn-hero-sub">{fmt(bet)} CR</span>
@@ -396,10 +682,15 @@ export default function BlackjackTable({
                 type="button"
                 className={`cab-btn cab-btn-action ${ACTION_BTN_CLASS[a]}${
                   advice === a ? ' cab-btn-advised' : ''
+                }${aiActive ? ' cab-btn-ai-locked' : ''}${
+                  aiPendingBtn === a ? ' cab-btn-ai-target' : ''
                 }`}
                 title={advice === a ? `${advisorModeLabel} recommends ${ACTION_LABEL[a]}` : undefined}
                 disabled={Boolean(needsFunds)}
-                onClick={() => doAct(a)}
+                aria-disabled={aiActive || Boolean(needsFunds) || undefined}
+                onClick={() => {
+                  if (!aiActive) doAct(a);
+                }}
               >
                 <span className="cab-btn-label">
                   {ACTION_LABEL[a]}
@@ -412,10 +703,15 @@ export default function BlackjackTable({
           {st.phase === 'settling' && (
             <button
               type="button"
-              className="cab-btn cab-btn-hero cab-btn-deal"
+              className={`cab-btn cab-btn-hero cab-btn-deal${aiActive ? ' cab-btn-ai-locked' : ''}${
+                aiPendingBtn === 'next' ? ' cab-btn-ai-target' : ''
+              }`}
+              aria-disabled={aiActive || undefined}
               onClick={() => {
-                sfx.click();
-                nextHand();
+                if (!aiActive) {
+                  sfx.click();
+                  nextHand();
+                }
               }}
             >
               <span className="cab-btn-hero-main">NEXT HAND</span>
@@ -427,6 +723,8 @@ export default function BlackjackTable({
     </div>
   );
 
+  const aiPropaganda = aiWinQuip ?? getAiPropagandaLine(aiQuipIdx, screenName);
+
   return (
     <div className="table-page">
       <CasinoMachine
@@ -437,16 +735,63 @@ export default function BlackjackTable({
         onOpenPlaque={() => setShowPlaque(true)}
         plaqueLabel="RULES"
         winActive={lastWon && st.phase === 'settling'}
-        candleState={insurancePrompt ? 'alert' : lastWon && st.phase === 'settling' ? 'win' : 'idle'}
+        aiActive={aiActive}
+        candleState={
+          insurancePrompt
+            ? 'alert'
+            : lastWon && st.phase === 'settling'
+              ? 'win'
+              : aiActive
+                ? 'ai'
+                : 'idle'
+        }
         screenName={screenName}
         machineSerial="BCC-BJ-301"
-        extraHeaderRight={
-          settings.countMirror && st.phase !== 'betting' ? (
-            <span className="count-mirror" title="Hi-Lo running / true count">
-              RC {countRef.current.counter.running} · TC{' '}
-              {formatTrue(countRef.current.counter.trueCount(st.shoe.length / 2))}
-            </span>
+        headerStrip={
+          aiActive ? (
+            <AiControlBanner
+              handsPlayed={aiHands}
+              actionText={aiActionText}
+              propagandaLine={aiPropaganda}
+              isWinQuip={Boolean(aiWinQuip)}
+              paused={aiPaused}
+              autoBet={aiAutoBet}
+              wagerLabel={`${fmt(bet)} CR`}
+              bankroll={bankroll}
+              goalCredits={goalCredits}
+              rewardsClaimed={rewardsClaimed}
+              onToggleAutoBet={() => {
+                sfx.click();
+                setAiAutoBet((v) => !v);
+              }}
+              onOpenBrochure={() => onRequestAiIntro('info')}
+              onStop={stopAiManual}
+            />
           ) : undefined
+        }
+        extraHeaderRight={
+          <>
+            {settings.countMirror && st.phase !== 'betting' && (
+              <span className="count-mirror" title="Hi-Lo running / true count">
+                RC {countRef.current.counter.running} · TC{' '}
+                {formatTrue(countRef.current.counter.trueCount(st.shoe.length / 2))}
+              </span>
+            )}
+            <button
+              type="button"
+              className={`cab-bezel-btn cab-bezel-ai${aiActive ? ' cab-bezel-ai-on' : ''}`}
+              onClick={toggleAi}
+              title={
+                aiActive
+                  ? 'Stop Benevolence AI™ Auto-Play (A)'
+                  : 'Let Benevolence AI™ play Blackjack for you (A)'
+              }
+            >
+              <span className="cab-bezel-ai-led" aria-hidden="true" />
+              {aiActive ? '🤖 AI ON' : '🤖 AI AUTO'}
+              <span className="keycap cab-bezel-key">A</span>
+            </button>
+          </>
         }
         meters={{
           win: lastPaid,
@@ -605,10 +950,13 @@ export default function BlackjackTable({
                   type="button"
                   className={`cab-btn cab-btn-action cab-btn-gold${
                     insAdvice === true ? ' cab-btn-advised' : ''
-                  }`}
+                  }${aiActive ? ' cab-btn-ai-locked' : ''}`}
                   title={insAdvice === true ? `${advisorModeLabel} recommends taking insurance` : undefined}
                   disabled={bankroll < Math.floor(bet / 2) || Math.floor(bet / 2) <= 0}
-                  onClick={() => afterDeal(true)}
+                  aria-disabled={aiActive || undefined}
+                  onClick={() => {
+                    if (!aiActive) afterDeal(true);
+                  }}
                 >
                   <span className="cab-btn-label">
                     YES
@@ -620,9 +968,14 @@ export default function BlackjackTable({
                   type="button"
                   className={`cab-btn cab-btn-action cab-btn-red${
                     insAdvice === false ? ' cab-btn-advised' : ''
+                  }${aiActive ? ' cab-btn-ai-locked' : ''}${
+                    aiPendingBtn === 'ins-no' ? ' cab-btn-ai-target' : ''
                   }`}
                   title={insAdvice === false ? `${advisorModeLabel} recommends declining insurance` : undefined}
-                  onClick={() => afterDeal(false)}
+                  aria-disabled={aiActive || undefined}
+                  onClick={() => {
+                    if (!aiActive) afterDeal(false);
+                  }}
                 >
                   <span className="cab-btn-label">
                     NO

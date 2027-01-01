@@ -39,6 +39,7 @@ export default function PrizeCeremonyModal({
   goalCredits,
   rewardsClaimed,
   unlockedThemes,
+  aiDeliveredHands = 0,
   onRedeem,
   onFinishFinale,
   onDismiss,
@@ -49,6 +50,8 @@ export default function PrizeCeremonyModal({
   goalCredits: number;
   rewardsClaimed: number;
   unlockedThemes: ThemeId[];
+  /** Non-zero when BCC AI™ Auto-Play just carried the player to this milestone and handed over control. */
+  aiDeliveredHands?: number;
   /** Called once the player locks in their choice (deducts credits to START_BANKROLL, unlocks theme, optionally equips it). */
   onRedeem: (themeId: ThemeId, equipNow: boolean, viaResort: boolean) => void;
   onFinishFinale: () => void;
@@ -117,6 +120,20 @@ export default function PrizeCeremonyModal({
               confirm you are officially an extraordinary human being!
             </p>
             <div className="prize-banner-strip">{hype.headline}</div>
+            {aiDeliveredHands > 0 && (
+              <div className="prize-ai-handoff">
+                <span aria-hidden="true">🤖</span>
+                <span>
+                  <b>BENEVOLENCE AI™ HANDOFF COMPLETE:</b> Our AI effortlessly played{' '}
+                  <b>
+                    {aiDeliveredHands.toLocaleString()}{' '}
+                    {aiDeliveredHands === 1 ? 'hand' : 'hands'}
+                  </b>{' '}
+                  so you didn’t have to — and politely stepped aside so <b>YOU</b> can take full
+                  credit for claiming this prize!
+                </span>
+              </div>
+            )}
             <p className="prize-choice-intro">
               Choose how to redeem your accumulated credits (either selection returns your balance to
               your <b>{fmt(START_BANKROLL)} CR</b> starter stake):

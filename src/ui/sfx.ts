@@ -469,4 +469,24 @@ export const sfx = {
       tone(b.c, b.out, f * 0.5, t + i * 0.05, 0.22, 'triangle', 0.045);
     });
   },
+
+  /** BCC AI™ taking the wheel — sleek futuristic neural-link chime. */
+  aiEngage(): void {
+    const b = bus();
+    if (!b) return;
+    const t = b.c.currentTime;
+    [587.33, 880.0, 1174.66, 1567.98].forEach((f, i) => {
+      tone(b.c, b.out, f, t + i * 0.055, 0.16, 'sine', 0.075);
+      tone(b.c, b.out, f * 1.5, t + i * 0.055, 0.1, 'triangle', 0.025);
+    });
+  },
+
+  /** BCC AI™ returning manual control — polite descending handoff tone. */
+  aiDisengage(): void {
+    const b = bus();
+    if (!b) return;
+    const t = b.c.currentTime;
+    tone(b.c, b.out, 987.77, t, 0.12, 'sine', 0.065);
+    tone(b.c, b.out, 659.25, t + 0.08, 0.18, 'triangle', 0.06);
+  },
 };

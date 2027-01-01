@@ -30,6 +30,7 @@ export default function CasinoMachine({
   extraHeaderRight,
   headerStrip,
   winActive = false,
+  aiActive = false,
   candleState,
   meters,
   screenName,
@@ -47,7 +48,8 @@ export default function CasinoMachine({
   extraHeaderRight?: ReactNode;
   headerStrip?: ReactNode;
   winActive?: boolean;
-  candleState?: 'idle' | 'win' | 'alert' | 'offline';
+  aiActive?: boolean;
+  candleState?: 'idle' | 'win' | 'alert' | 'offline' | 'ai';
   meters?: MachineMeters;
   screenName?: string;
   machineSerial?: string;
@@ -55,11 +57,15 @@ export default function CasinoMachine({
   footnote?: ReactNode;
   children: ReactNode;
 }) {
-  const effectiveCandle = candleState ?? (winActive ? 'win' : 'idle');
+  const effectiveCandle = candleState ?? (winActive ? 'win' : aiActive ? 'ai' : 'idle');
 
   return (
     <div className={`machine-stage machine-stage-${variant}`}>
-      <div className={`cm-chassis cm-variant-${variant}${winActive ? ' cm-win-active' : ''}`}>
+      <div
+        className={`cm-chassis cm-variant-${variant}${winActive ? ' cm-win-active' : ''}${
+          aiActive ? ' cm-ai-active' : ''
+        }`}
+      >
         {/* 1. Illuminated Tower Light / Casino Candle Beacon */}
         <div className="cm-candle-wrap" aria-hidden="true">
           <div className={`cm-candle cm-candle-${effectiveCandle}`}>

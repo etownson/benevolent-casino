@@ -28,6 +28,12 @@ import {
   getSelfWorthTier,
   TOTAL_REWARDS,
 } from './ui/progression';
+import {
+  AiGame,
+  buildAlreadyAtMilestoneMessage,
+  buildMilestoneHandoffMessage,
+  shouldStopForMilestone,
+} from './ui/aiAutoPlay';
 import { ThemeId } from './ui/themes';
 import { setSfxVolume, sfx } from './ui/sfx';
 import { attachMusicLifecycle, setMusicVolume } from './ui/music';
@@ -47,6 +53,7 @@ import LeaderboardModal from './ui/LeaderboardModal';
 import OnboardingModal from './ui/OnboardingModal';
 import SettingsModal from './ui/SettingsModal';
 import PrizeCeremonyModal from './ui/PrizeCeremonyModal';
+import AiTakeoverModal, { AiModalMode } from './ui/AiTakeoverModal';
 import WinCelebration, { CelebrationEvent, WinTier } from './ui/WinCelebration';
 
 type Screen = 'floor' | 'blackjack' | 'videopoker' | 'tournament';
@@ -62,6 +69,11 @@ export default function App() {
   const [showLeaderboard, setShowLeaderboard] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(!initial.current.profile.onboarded);
   const [prizeModalMode, setPrizeModalMode] = useState<'redeem' | 'family-finale' | null>(null);
+  const [aiModal, setAiModal] = useState<{ mode: AiModalMode; onConfirm?: () => void } | null>(
+    null,
+  );
+  const [pendingAutoPlay, setPendingAutoPlay] = useState(false);
+  const [aiDeliveredHands, setAiDeliveredHands] = useState(0);
   const [teaseToast, setTeaseToast] = useState<string | null>(null);
   const [celebration, setCelebration] = useState<CelebrationEvent | null>(null);
   const [lbSummary, setLbSummary] = useState<{ rank: number; totalPlayers: number } | null>(null);
@@ -94,6 +106,8 @@ export default function App() {
   const teaseTimerRef = useRef<number | null>(null);
   /** If the player clicks "claim later", suppress auto-popup for this reward tier. */
   const snoozedRewardRef = useRef<number>(-1);
+  /** Slightly longer celebration beat when AI just delivered the player across the milestone. */
+  const aiMilestoneStopRef = useRef(false);
   const lastSyncedSigRef = useRef('');
   const lastSyncedMetaRef = useRef({ name: '', rewards: -1 });
   const lastSyncAtRef = useRef(0);
@@ -318,6 +332,13 @@ export default function App() {
     }, dur);
   }, []);
 
+  // Clear snooze if bankroll drops back below the credit goal so re-crossing celebrates cleanly.
+  useEffect(() => {
+    if (bankroll < profile.goalCredits && snoozedRewardRef.current === profile.rewardsClaimed) {
+      snoozedRewardRef.current = -1;
+    }
+  }, [bankroll, profile.goalCredits, profile.rewardsClaimed]);
+
   // Auto-open the Grand Prize Ceremony when player crosses their credit goal,
   // or resume the Benevolence Family Finale if all 5 rewards were claimed before seeing it.
   useEffect(() => {
@@ -332,11 +353,13 @@ export default function App() {
       bankroll >= profile.goalCredits &&
       snoozedRewardRef.current !== profile.rewardsClaimed
     ) {
+      const delayMs = aiMilestoneStopRef.current ? 1500 : 900;
       const t = window.setTimeout(() => {
+        aiMilestoneStopRef.current = false;
         sfx.megaWin();
         celebrate('mega', 'ULTIMATE SELF-WORTH ACHIEVED!', `${fmt(bankrollRef.current)} CR`);
         setPrizeModalMode('redeem');
-      }, 900);
+      }, delayMs);
       return () => window.clearTimeout(t);
     }
   }, [
@@ -520,7 +543,12 @@ export default function App() {
 
   // Capture-phase modal/hotkey guard: while any modal is open, swallow machine hotkeys
   const anyModalOpen =
-    showLegend || showSettings || showLeaderboard || showOnboarding || prizeModalMode !== null;
+    showLegend ||
+    showSettings ||
+    showLeaderboard ||
+    showOnboarding ||
+    prizeModalMode !== null ||
+    aiModal !== null;
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -531,7 +559,7 @@ export default function App() {
       ) {
         return;
       }
-      if (e.key === '?' && !showOnboarding && prizeModalMode === null) {
+      if (e.key === '?' && !showOnboarding && prizeModalMode === null && aiModal === null) {
         e.preventDefault();
         e.stopPropagation();
         sfx.click();
@@ -542,7 +570,10 @@ export default function App() {
         e.preventDefault();
         e.stopPropagation();
         if (e.key === 'Escape') {
-          if (showLegend) {
+          if (aiModal !== null) {
+            sfx.click();
+            setAiModal(null);
+          } else if (showLegend) {
             sfx.click();
             setShowLegend(false);
           } else if (showLeaderboard) {
@@ -552,21 +583,104 @@ export default function App() {
             sfx.click();
             setShowSettings(false);
           }
+        } else if (e.key === 'Enter' && aiModal !== null) {
+          if (aiModal.onConfirm) {
+            aiModal.onConfirm();
+          } else if (aiModal.mode === 'info') {
+            sfx.click();
+            setAiModal(null);
+          }
         }
       }
     }
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [anyModalOpen, showLegend, showLeaderboard, showSettings, showOnboarding, prizeModalMode]);
+  }, [anyModalOpen, aiModal, showLegend, showLeaderboard, showSettings, showOnboarding, prizeModalMode]);
 
   const tier = getSelfWorthTier(bankroll, profile.goalCredits, profile.rewardsClaimed);
   const hype = getPrizeHype(profile.rewardsClaimed);
   const allWon = profile.rewardsClaimed >= TOTAL_REWARDS;
   const readyToClaim = !allWon && bankroll >= profile.goalCredits;
+  const milestoneReached = shouldStopForMilestone(
+    bankroll,
+    profile.goalCredits,
+    profile.rewardsClaimed,
+    profile.familyFinaleSeen,
+  );
+
+  const handleRequestAiIntro = useCallback(
+    (mode: AiGame | 'info', onConfirm?: () => void) => {
+      sfx.click();
+      setAiModal({
+        mode,
+        onConfirm: onConfirm
+          ? () => {
+              setProfile((p) => (p.aiIntroSeen ? p : { ...p, aiIntroSeen: true }));
+              setAiModal(null);
+              onConfirm();
+            }
+          : undefined,
+      });
+    },
+    [],
+  );
+
+  const handleAiMilestoneReached = useCallback(
+    (handsPlayedByAi: number) => {
+      snoozedRewardRef.current = -1;
+      aiMilestoneStopRef.current = true;
+      setAiDeliveredHands(Math.max(1, handsPlayedByAi));
+      showTease(
+        buildMilestoneHandoffMessage(
+          profileRef.current.screenName,
+          profileRef.current.goalCredits,
+          profileRef.current.rewardsClaimed,
+          handsPlayedByAi,
+        ),
+      );
+    },
+    [showTease],
+  );
+
+  const handleAutoStartConsumed = useCallback(() => {
+    setPendingAutoPlay(false);
+  }, []);
+
+  function handleOpenAiFromFloor() {
+    if (milestoneReached && !allWon) {
+      showTease(buildAlreadyAtMilestoneMessage(profile.screenName, profile.rewardsClaimed));
+      sfx.megaWin();
+      setPrizeModalMode('redeem');
+      return;
+    }
+    sfx.click();
+    setAiModal({ mode: 'floor' });
+  }
+
+  function handleLaunchAiFromFloor(game: AiGame) {
+    setProfile((p) => (p.aiIntroSeen ? p : { ...p, aiIntroSeen: true }));
+    setAiModal(null);
+    setPendingAutoPlay(true);
+    setScreen(game);
+  }
 
   const machineProps = {
     bankroll,
     screenName: profile.screenName,
+    goalCredits: profile.goalCredits,
+    rewardsClaimed: profile.rewardsClaimed,
+    milestoneReached,
+    overlayPaused: anyModalOpen,
+    aiIntroSeen: profile.aiIntroSeen,
+    autoStartAi: pendingAutoPlay,
+    onAutoStartConsumed: handleAutoStartConsumed,
+    onRequestAiIntro: handleRequestAiIntro,
+    onAiMilestoneReached: handleAiMilestoneReached,
+    onOpenPrize: () => {
+      sfx.megaWin();
+      setPrizeModalMode(allWon ? 'family-finale' : 'redeem');
+    },
+    showNotice: showTease,
     adjust,
     recordPlay: record,
     celebrate,
@@ -574,6 +688,7 @@ export default function App() {
     settings,
     onExit: () => {
       sfx.click();
+      setPendingAutoPlay(false);
       setScreen('floor');
     },
   };
@@ -719,6 +834,7 @@ export default function App() {
             sfx.click();
             setShowLeaderboard(true);
           }}
+          onOpenAiAutoPlay={handleOpenAiFromFloor}
           onRefill={() => {
             sfx.win();
             setBankroll(START_BANKROLL);
@@ -807,14 +923,35 @@ export default function App() {
           goalCredits={profile.goalCredits}
           rewardsClaimed={profile.rewardsClaimed}
           unlockedThemes={profile.unlockedThemes}
-          onRedeem={handlePrizeRedeem}
-          onFinishFinale={handleFinishFamilyFinale}
+          aiDeliveredHands={aiDeliveredHands}
+          onRedeem={(themeId, equipNow, viaResort) => {
+            setAiDeliveredHands(0);
+            handlePrizeRedeem(themeId, equipNow, viaResort);
+          }}
+          onFinishFinale={() => {
+            setAiDeliveredHands(0);
+            handleFinishFamilyFinale();
+          }}
           onDismiss={() => {
             if (prizeModalMode === 'redeem' && bankrollRef.current >= profileRef.current.goalCredits) {
               snoozedRewardRef.current = profileRef.current.rewardsClaimed;
             }
+            setAiDeliveredHands(0);
             setPrizeModalMode(null);
           }}
+        />
+      )}
+
+      {aiModal && (
+        <AiTakeoverModal
+          mode={aiModal.mode}
+          screenName={profile.screenName}
+          bankroll={bankroll}
+          goalCredits={profile.goalCredits}
+          rewardsClaimed={profile.rewardsClaimed}
+          onLaunchGame={handleLaunchAiFromFloor}
+          onConfirmCurrent={aiModal.onConfirm}
+          onClose={() => setAiModal(null)}
         />
       )}
 
@@ -841,7 +978,10 @@ export default function App() {
 
       {showLegend && <HotkeyLegend onClose={() => setShowLegend(false)} />}
 
-      <WinCelebration event={celebration} hideCallout={prizeModalMode !== null || showOnboarding} />
+      <WinCelebration
+        event={celebration}
+        hideCallout={prizeModalMode !== null || showOnboarding || aiModal !== null}
+      />
 
       <footer className="app-footer">
         Benevolence Casino Corporation · fictional credits · zero real wagering · genuine +EV math
