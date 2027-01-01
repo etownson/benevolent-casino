@@ -23,7 +23,7 @@ import {
   roundNet,
   takeInsurance,
 } from '../core/blackjack/engine';
-import { basicStrategy } from '../core/blackjack/strategy';
+import { adviseBlackjack, insuranceAdvice } from '../core/blackjack/strategy';
 import { MachineProps } from './types';
 import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
@@ -289,7 +289,13 @@ export default function BlackjackTable({
   }
 
   const actions = st.phase === 'player' ? legalActions(st) : [];
-  const advice = settings.advisor && st.phase === 'player' ? basicStrategy(st) : null;
+  const advice =
+    settings.advisor !== 'off' && st.phase === 'player'
+      ? adviseBlackjack(st, settings.advisor)
+      : null;
+  const insAdvice = settings.advisor !== 'off' && insurancePrompt ? insuranceAdvice() : null;
+  const advisorModeLabel =
+    settings.advisor === 'benevolent' ? 'Benevolent Strategy' : 'Basic Strategy';
   const dealerVisibleCards: Card[] =
     st.phase === 'settling' && st.dealerUp !== null && st.dealerHole !== null
       ? [st.dealerUp, st.dealerHole, ...st.dealerDrawn]
@@ -391,6 +397,7 @@ export default function BlackjackTable({
                 className={`cab-btn cab-btn-action ${ACTION_BTN_CLASS[a]}${
                   advice === a ? ' cab-btn-advised' : ''
                 }`}
+                title={advice === a ? `${advisorModeLabel} recommends ${ACTION_LABEL[a]}` : undefined}
                 disabled={Boolean(needsFunds)}
                 onClick={() => doAct(a)}
               >
@@ -596,19 +603,31 @@ export default function BlackjackTable({
               <div className="insurance-prompt-actions">
                 <button
                   type="button"
-                  className="cab-btn cab-btn-action cab-btn-gold"
+                  className={`cab-btn cab-btn-action cab-btn-gold${
+                    insAdvice === true ? ' cab-btn-advised' : ''
+                  }`}
+                  title={insAdvice === true ? `${advisorModeLabel} recommends taking insurance` : undefined}
                   disabled={bankroll < Math.floor(bet / 2) || Math.floor(bet / 2) <= 0}
                   onClick={() => afterDeal(true)}
                 >
-                  <span className="cab-btn-label">YES</span>
+                  <span className="cab-btn-label">
+                    YES
+                    {insAdvice === true && <span className="advice-star">★</span>}
+                  </span>
                   <span className="keycap cab-btn-key">Y</span>
                 </button>
                 <button
                   type="button"
-                  className="cab-btn cab-btn-action cab-btn-red"
+                  className={`cab-btn cab-btn-action cab-btn-red${
+                    insAdvice === false ? ' cab-btn-advised' : ''
+                  }`}
+                  title={insAdvice === false ? `${advisorModeLabel} recommends declining insurance` : undefined}
                   onClick={() => afterDeal(false)}
                 >
-                  <span className="cab-btn-label">NO</span>
+                  <span className="cab-btn-label">
+                    NO
+                    {insAdvice === false && <span className="advice-star">★</span>}
+                  </span>
                   <span className="keycap cab-btn-key">N</span>
                 </button>
               </div>

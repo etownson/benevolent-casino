@@ -8,13 +8,15 @@ import { isValidThemeId, STARTER_THEMES, ThemeId } from './themes';
 
 export { START_BANKROLL, GOAL_CREDITS };
 
+export type StrategyAdvisorMode = 'off' | 'basic' | 'benevolent';
+
 export interface Settings {
   sfxVolume: number;
   musicVolume: number;
   theme: ThemeId;
   turbo: boolean;
-  /** Easter egg: JoB / BJ strategy advisor. */
-  advisor: boolean;
+  /** Strategy advisor mode: off, classic Basic Strategy, or payout-aligned Benevolent Strategy. */
+  advisor: StrategyAdvisorMode;
   /** Easter egg: BJ Hi-Lo count mirror. */
   countMirror: boolean;
   /** Automatically publish balance to BCC's global Self-Worth Index™ leaderboard. */
@@ -26,7 +28,7 @@ export const DEFAULT_SETTINGS: Settings = {
   musicVolume: 0.45,
   theme: 'gilded-sanctuary',
   turbo: false,
-  advisor: false,
+  advisor: 'off',
   countMirror: false,
   leaderboardOptIn: true,
 };
@@ -110,6 +112,14 @@ function clampUnit(v: unknown, fallback: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
+export function parseAdvisorMode(v: unknown): StrategyAdvisorMode {
+  if (v === 'off' || v === 'basic' || v === 'benevolent') return v;
+  // Seamless migration from previous boolean advisor setting.
+  if (v === true) return 'basic';
+  if (v === false) return 'off';
+  return DEFAULT_SETTINGS.advisor;
+}
+
 export function loadPersisted(): Persisted {
   const freshIdentity = () => ({
     playerId: generatePlayerId(),
@@ -130,11 +140,16 @@ export function loadPersisted(): Persisted {
     const raw = localStorage.getItem(KEY);
     if (!raw) return fallback;
     const p = JSON.parse(raw) as Partial<Persisted> & {
-      settings?: Partial<Settings> & { sound?: boolean };
+      settings?: Partial<Omit<Settings, 'advisor'>> & {
+        advisor?: StrategyAdvisorMode | boolean;
+        sound?: boolean;
+      };
     };
 
-    const rawSettings: Partial<Settings> & { sound?: boolean } =
-      typeof p.settings === 'object' && p.settings !== null ? p.settings : {};
+    const rawSettings: Partial<Omit<Settings, 'advisor'>> & {
+      advisor?: StrategyAdvisorMode | boolean;
+      sound?: boolean;
+    } = typeof p.settings === 'object' && p.settings !== null ? p.settings : {};
     const legacyMuted = rawSettings.sound === false;
     const sfxVolume =
       typeof rawSettings.sfxVolume === 'number'
@@ -215,8 +230,7 @@ export function loadPersisted(): Persisted {
         musicVolume,
         theme: chosenTheme,
         turbo: typeof rawSettings.turbo === 'boolean' ? rawSettings.turbo : DEFAULT_SETTINGS.turbo,
-        advisor:
-          typeof rawSettings.advisor === 'boolean' ? rawSettings.advisor : DEFAULT_SETTINGS.advisor,
+        advisor: parseAdvisorMode(rawSettings.advisor),
         countMirror:
           typeof rawSettings.countMirror === 'boolean'
             ? rawSettings.countMirror

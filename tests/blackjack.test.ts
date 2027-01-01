@@ -27,8 +27,8 @@ import {
   roundNet,
   playRoundAuto,
 } from '../src/core/blackjack/engine';
-import { basicStrategy } from '../src/core/blackjack/strategy';
-import { DEFAULT_BJ_CONFIG, STANDARD_BJ_CONFIG, BlackjackConfig, BlackjackState, BJHand } from '../src/core/blackjack/types';
+import { basicStrategy, benevolentStrategy, adviseBlackjack } from '../src/core/blackjack/strategy';
+import { DEFAULT_BJ_CONFIG, STANDARD_BJ_CONFIG, BlackjackAction, BlackjackConfig, BlackjackState, BJHand } from '../src/core/blackjack/types';
 import { HiLoCounter } from '../src/core/blackjack/count';
 import { makeRebateState, recordPlay } from '../src/core/rebate';
 import { c } from './helpers';
@@ -385,9 +385,121 @@ describe('Hi-Lo counter', () => {
   });
 });
 
+describe('basicStrategy — bug fixes & classic chart checks', () => {
+  it('treats dealer 10, J, Q, K identically as value 10', () => {
+    const faceCards = [c(10, 0), c(11, 1), c(12, 2), c(13, 3)];
+    // Hard 16 (10,6) surrenders vs every 10-value dealer up-card
+    for (const d of faceCards) {
+      const st16 = craft([hand([c(10, 1), c(6, 2)])], d, c(7, 0));
+      expect(basicStrategy(st16)).toBe('surrender');
+      const st15 = craft([hand([c(10, 1), c(5, 2)])], d, c(7, 0));
+      expect(basicStrategy(st15)).toBe('surrender');
+      const st88 = craft([hand([c(8, 1), c(8, 2)])], d, c(7, 0));
+      expect(basicStrategy(st88)).toBe('split');
+    }
+  });
+
+  it('splits pair of 2s vs dealer 2–7 and hits vs 8–A', () => {
+    for (const d of [2, 3, 4, 5, 6, 7]) {
+      expect(basicStrategy(craft([hand([c(2, 0), c(2, 1)])], c(d, 2), c(7, 3)))).toBe('split');
+    }
+    for (const d of [8, 9, 10, 11, 14]) {
+      expect(basicStrategy(craft([hand([c(2, 0), c(2, 1)])], c(d, 2), c(7, 3)))).toBe('hit');
+    }
+  });
+
+  it('handles 3+ card soft hands as soft totals (never stands on soft 13–17)', () => {
+    // Soft 16 (A,2,3) vs 5: hit (cannot double on 3 cards, must not stand as hard 16)
+    expect(basicStrategy(craft([hand([c(14, 0), c(2, 1), c(3, 2)])], c(5, 3), c(6, 0)))).toBe('hit');
+    // Soft 17 (A,2,4) vs 10 and vs 6: hit (cannot double on 3 cards, must not stand as hard 17)
+    expect(basicStrategy(craft([hand([c(14, 0), c(2, 1), c(4, 2)])], c(10, 3), c(6, 0)))).toBe('hit');
+    expect(basicStrategy(craft([hand([c(14, 0), c(2, 1), c(4, 2)])], c(6, 3), c(6, 0)))).toBe('hit');
+    // Soft 18 (A,2,5) vs 5: stand (Ds fallback); vs 10/A: hit
+    expect(basicStrategy(craft([hand([c(14, 0), c(2, 1), c(5, 2)])], c(5, 3), c(6, 0)))).toBe('stand');
+    expect(basicStrategy(craft([hand([c(14, 0), c(2, 1), c(5, 2)])], c(10, 3), c(6, 0)))).toBe('hit');
+    expect(basicStrategy(craft([hand([c(14, 0), c(2, 1), c(5, 2)])], c(14, 3), c(6, 0)))).toBe('hit');
+  });
+
+  it('falls back to hard/soft play (never doubles stiff pairs) when at maxHands', () => {
+    const filler = hand([c(8, 2), c(10, 2)], { fromSplit: true, done: true });
+    // 8,8 (hard 16) at 4 hands: hit vs 10, stand vs 6 (never double!)
+    const s16v10 = craft([hand([c(8, 0), c(8, 1)], { fromSplit: true }), filler, filler, filler], c(10, 3), c(7, 0));
+    expect(basicStrategy(s16v10)).toBe('hit');
+    const s16v6 = craft([hand([c(8, 0), c(8, 1)], { fromSplit: true }), filler, filler, filler], c(6, 3), c(7, 0));
+    expect(basicStrategy(s16v6)).toBe('stand');
+    // 9,9 (hard 18) at 4 hands vs 6: stand (never double!)
+    const s18v6 = craft([hand([c(9, 0), c(9, 1)], { fromSplit: true }), filler, filler, filler], c(6, 3), c(7, 0));
+    expect(basicStrategy(s18v6)).toBe('stand');
+    // Split ace onto another ace at 4 hands: stand (one-card rule)
+    const sAA = craft([hand([c(14, 0), c(14, 1)], { fromSplit: true }), filler, filler, filler], c(10, 3), c(7, 0));
+    expect(basicStrategy(sAA)).toBe('stand');
+  });
+
+  it('always returns a legal action for both basic and benevolent strategies', () => {
+    const states: BlackjackState[] = [
+      craft([hand([c(8, 0), c(8, 1)])], c(10, 2), c(7, 3)),
+      craft([hand([c(14, 0), c(5, 1)], { fromSplit: true })], c(6, 2), c(7, 3)),
+      craft([hand([c(14, 0), c(14, 1)], { fromSplit: true })], c(10, 2), c(7, 3)),
+      craft([hand([c(14, 0), c(2, 1), c(4, 2)])], c(10, 3), c(6, 0)),
+      craft([hand([c(10, 0), c(6, 1), c(2, 2)])], c(10, 3), c(6, 0)),
+    ];
+    for (const st of states) {
+      const legal = legalActions(st);
+      expect(legal).toContain(adviseBlackjack(st, 'basic'));
+      expect(legal).toContain(adviseBlackjack(st, 'benevolent'));
+    }
+  });
+});
+
+describe('benevolentStrategy — aligned with 3:1 BJ, 2:1 any 21, win 21 pushes', () => {
+  it('never surrenders 15 vs 10, 16 vs 9/10/A, or 8,8 vs 10', () => {
+    expect(benevolentStrategy(craft([hand([c(10, 0), c(5, 1)])], c(10, 2), c(7, 3)))).toBe('hit');
+    for (const d of [9, 10, 12, 14]) {
+      expect(benevolentStrategy(craft([hand([c(10, 0), c(6, 1)])], c(d, 2), c(7, 3)))).toBe('hit');
+    }
+    expect(benevolentStrategy(craft([hand([c(8, 0), c(8, 1)])], c(10, 2), c(7, 3)))).toBe('split');
+  });
+
+  it('hits stiff 12 vs 4–6 and 13 vs 2–4 chasing 2:1 21', () => {
+    for (const d of [4, 5, 6]) {
+      expect(benevolentStrategy(craft([hand([c(10, 0), c(2, 1)])], c(d, 2), c(7, 3)))).toBe('hit');
+    }
+    for (const d of [2, 3, 4]) {
+      expect(benevolentStrategy(craft([hand([c(10, 0), c(3, 1)])], c(d, 2), c(7, 3)))).toBe('hit');
+    }
+  });
+
+  it('doubles hard 10 vs 10/A, hits hard 9 vs 3, and doubles soft 19 (A,8) vs 2–6', () => {
+    expect(benevolentStrategy(craft([hand([c(6, 0), c(4, 1)])], c(10, 2), c(7, 3)))).toBe('double');
+    expect(benevolentStrategy(craft([hand([c(6, 0), c(4, 1)])], c(14, 2), c(7, 3)))).toBe('double');
+    expect(benevolentStrategy(craft([hand([c(6, 0), c(3, 1)])], c(3, 2), c(7, 3)))).toBe('hit');
+    for (const d of [2, 3, 4, 5, 6]) {
+      expect(benevolentStrategy(craft([hand([c(14, 0), c(8, 1)])], c(d, 2), c(7, 3)))).toBe('double');
+    }
+    expect(benevolentStrategy(craft([hand([c(14, 0), c(9, 1)])], c(6, 2), c(7, 3)))).toBe('double');
+    expect(benevolentStrategy(craft([hand([c(14, 0), c(7, 1)])], c(8, 2), c(7, 3)))).toBe('hit');
+  });
+
+  it('splits 9,9 vs 7/10/A and 10,10 vs 5–6 under Benevolent rules', () => {
+    for (const d of [7, 10, 14]) {
+      expect(benevolentStrategy(craft([hand([c(9, 0), c(9, 1)])], c(d, 2), c(7, 3)))).toBe('split');
+    }
+    expect(benevolentStrategy(craft([hand([c(10, 0), c(13, 1)])], c(5, 2), c(7, 3)))).toBe('split');
+    expect(benevolentStrategy(craft([hand([c(10, 0), c(13, 1)])], c(6, 2), c(7, 3)))).toBe('split');
+    expect(benevolentStrategy(craft([hand([c(10, 0), c(13, 1)])], c(10, 2), c(7, 3)))).toBe('stand');
+  });
+});
+
 // --- Deterministic pins (regenerate: npx tsx sim/pins.ts) --------------------
 
-function bjPin(n: number, seed: number, config: BlackjackConfig, errorRate = 0, withRebate = false) {
+function bjPin(
+  n: number,
+  seed: number,
+  config: BlackjackConfig,
+  errorRate = 0,
+  withRebate = false,
+  strategy: (s: BlackjackState) => BlackjackAction = basicStrategy,
+) {
   const rng = mulberry32(seed);
   const state = makeState(config, rng);
   const rebate = makeRebateState();
@@ -397,11 +509,11 @@ function bjPin(n: number, seed: number, config: BlackjackConfig, errorRate = 0, 
     startRound(state, BET, 0);
     let net: number;
     if (errorRate > 0 && rng() < errorRate) {
-      const rec = basicStrategy(state);
+      const rec = strategy(state);
       const alts = legalActions(state).filter((a) => a !== rec);
       net = playRoundAuto(state, () => (alts.length ? alts[Math.floor(rng() * alts.length)] : rec)).net;
     } else {
-      net = playRoundAuto(state, basicStrategy).net;
+      net = playRoundAuto(state, strategy).net;
     }
     totalNet += net;
     if (withRebate) totalRefunded += recordPlay(rebate, net).refund;
@@ -409,35 +521,45 @@ function bjPin(n: number, seed: number, config: BlackjackConfig, errorRate = 0, 
   return { totalNet, totalRefunded, evPct: (totalNet / (n * BET)) * 100, rebateEvPct: ((totalNet + totalRefunded) / (n * BET)) * 100 };
 }
 
-describe('fixed-seed pins — basic strategy', () => {
+describe('fixed-seed pins — basic & benevolent strategies', () => {
   it(
-    'Benevolent 3:1/2:1/win21push launch rule @ 100k rounds, seed 20261228 → totalNet +76805 (+15.3610%/hand)',
+    'Benevolent 3:1/2:1/win21push basic strategy @ 100k rounds, seed 20261228 → totalNet +76997.5 (+15.3995%/hand)',
     () => {
       const r = bjPin(100_000, 20261228, DEFAULT_BJ_CONFIG);
-      expect(r.totalNet).toBe(76805);
-      expect(r.evPct).toBeCloseTo(15.361, 4);
+      expect(r.totalNet).toBe(76997.5);
+      expect(r.evPct).toBeCloseTo(15.3995, 4);
     },
     120_000,
   );
 
   it(
-    '3:2 standard control @ 100k rounds, seed 20261228 → totalNet +285 (+0.0570%/hand)',
+    'Benevolent 3:1/2:1/win21push benevolent strategy @ 100k rounds, seed 20261228 → totalNet +79255 (+15.8510%/hand)',
+    () => {
+      const r = bjPin(100_000, 20261228, DEFAULT_BJ_CONFIG, 0, false, benevolentStrategy);
+      expect(r.totalNet).toBe(79255);
+      expect(r.evPct).toBeCloseTo(15.851, 4);
+    },
+    120_000,
+  );
+
+  it(
+    '3:2 standard control @ 100k rounds, seed 20261228 → totalNet +1090 (+0.2180%/hand)',
     () => {
       const r = bjPin(100_000, 20261228, STANDARD_BJ_CONFIG);
-      expect(r.totalNet).toBe(285);
-      expect(r.evPct).toBeCloseTo(0.057, 4);
+      expect(r.totalNet).toBe(1090);
+      expect(r.evPct).toBeCloseTo(0.218, 4);
     },
     120_000,
   );
 
   it(
-    '10%-error play + rebate @ 100k rounds, seed 20261229 → +42325 / refunded 9826',
+    '10%-error play + rebate @ 100k rounds, seed 20261229 → +41392.5 / refunded 10190',
     () => {
       const r = bjPin(100_000, 20261229, DEFAULT_BJ_CONFIG, 0.1, true);
-      expect(r.totalNet).toBe(42325);
-      expect(r.totalRefunded).toBe(9826);
-      expect(r.evPct).toBeCloseTo(8.465, 4);
-      expect(r.rebateEvPct).toBeCloseTo(10.4302, 4);
+      expect(r.totalNet).toBe(41392.5);
+      expect(r.totalRefunded).toBe(10190);
+      expect(r.evPct).toBeCloseTo(8.2785, 4);
+      expect(r.rebateEvPct).toBeCloseTo(10.3165, 4);
     },
     120_000,
   );

@@ -12,6 +12,7 @@ import {
   getSelfWorthTier,
   getWorthRankVerdict,
 } from '../src/ui/progression';
+import { DEFAULT_SETTINGS, parseAdvisorMode } from '../src/ui/persist';
 import { STARTER_THEMES, THEMES, UNLOCKABLE_THEMES, getTheme, isValidThemeId } from '../src/ui/themes';
 
 describe('theme catalog', () => {
@@ -67,5 +68,18 @@ describe('progression & self-worth tiers', () => {
     expect(getWorthRankVerdict(12, 100).title).toBe('ABOVE-AVERAGE PERSON');
     expect(getWorthRankVerdict(45, 100).title).toBe('WORK IN PROGRESS');
     expect(getWorthRankVerdict(95, 100).title).toBe('FINANCIALLY HUMBLE');
+  });
+});
+
+describe('strategy advisor setting persistence & migration', () => {
+  it('defaults to off, preserves valid modes, and migrates legacy boolean values', () => {
+    expect(DEFAULT_SETTINGS.advisor).toBe('off');
+    expect(parseAdvisorMode('off')).toBe('off');
+    expect(parseAdvisorMode('basic')).toBe('basic');
+    expect(parseAdvisorMode('benevolent')).toBe('benevolent');
+    expect(parseAdvisorMode(true)).toBe('basic');
+    expect(parseAdvisorMode(false)).toBe('off');
+    expect(parseAdvisorMode(undefined)).toBe('off');
+    expect(parseAdvisorMode('unknown')).toBe('off');
   });
 });

@@ -3,7 +3,7 @@
  * unlockable reward themes), Screen Name editor, and gameplay options.
  */
 import { useEffect, useState } from 'react';
-import { Settings, START_BANKROLL, fmt } from './persist';
+import { Settings, START_BANKROLL, StrategyAdvisorMode, fmt } from './persist';
 import { getTheme, THEMES, ThemeId } from './themes';
 import { TOTAL_REWARDS } from './progression';
 import {
@@ -282,14 +282,6 @@ export default function SettingsModal({
               />
               <span>Turbo pacing (snappier reveals)</span>
             </label>
-            <label title="Shows optimal basic strategy / Wizard simple holds">
-              <input
-                type="checkbox"
-                checked={settings.advisor}
-                onChange={(e) => onUpdateSettings({ advisor: e.target.checked })}
-              />
-              <span>Strategy advisor ★</span>
-            </label>
             <label title="Displays Hi-Lo running & true count at Blackjack">
               <input
                 type="checkbox"
@@ -298,6 +290,53 @@ export default function SettingsModal({
               />
               <span>Hi-Lo count mirror</span>
             </label>
+          </div>
+
+          <div className="settings-advisor-block">
+            <div className="settings-advisor-header">
+              <span className="settings-advisor-label" id="settings-advisor-label">
+                Strategy advisor ★
+              </span>
+              <div
+                className="advisor-selector"
+                role="radiogroup"
+                aria-labelledby="settings-advisor-label"
+              >
+                {(
+                  [
+                    { id: 'off', label: 'Off' },
+                    { id: 'basic', label: 'Basic Strategy' },
+                    { id: 'benevolent', label: 'Benevolent Strategy' },
+                  ] as const satisfies ReadonlyArray<{ id: StrategyAdvisorMode; label: string }>
+                ).map((opt) => {
+                  const active = settings.advisor === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`advisor-opt${active ? ' advisor-opt-active' : ''}`}
+                      onClick={() => {
+                        if (!active) {
+                          sfx.click();
+                          onUpdateSettings({ advisor: opt.id });
+                        }
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="settings-advisor-desc">
+              {settings.advisor === 'off'
+                ? 'No strategy hints shown during play.'
+                : settings.advisor === 'basic'
+                  ? 'Classic casino charts (standard Blackjack basic strategy & 9/6 Jacks or Better simple holds).'
+                  : 'Payout-optimal hints tailored to BCC’s 3:1 / 2:1 21 Blackjack and boosted Jacks or Better table.'}
+            </div>
           </div>
 
           <div className="settings-actions">

@@ -18,7 +18,7 @@ import {
   makeState,
   toggleHold,
 } from '../core/videopoker/engine';
-import { describeHold, recommendHolds } from '../core/videopoker/strategy';
+import { adviseHolds, describeHoldIndices } from '../core/videopoker/strategy';
 import { MachineProps } from './types';
 import CardView from './Card';
 import CasinoMachine from './CasinoMachine';
@@ -104,11 +104,9 @@ export default function VideoPoker({
     if (autoHeld) sfx.hold();
     const dealtLabel = PAY_ROWS.find((r) => r.rank === dealtCls.hand)?.label;
     setMessage(
-      settings.advisor && st.phase === 'draw'
-        ? `Advisor suggests: ${describeHold(st.initial)}`
-        : autoHeld && dealtLabel
-          ? `DEALT ${dealtLabel} — AUTO-HELD · PRESS DRAW OR ADJUST HOLDS`
-          : 'SELECT CARDS TO HOLD, THEN PRESS DRAW',
+      autoHeld && dealtLabel
+        ? `DEALT ${dealtLabel} — AUTO-HELD · PRESS DRAW OR ADJUST HOLDS`
+        : 'SELECT CARDS TO HOLD, THEN PRESS DRAW',
     );
     rerender();
   }
@@ -184,7 +182,16 @@ export default function VideoPoker({
     rerender();
   }
 
-  const suggested = settings.advisor && st.phase === 'draw' ? recommendHolds(st.initial) : [];
+  const suggested =
+    settings.advisor !== 'off' && st.phase === 'draw'
+      ? adviseHolds(st.initial, settings.advisor, TABLE, st.coins)
+      : [];
+  const advisorPrefix =
+    settings.advisor === 'benevolent' ? 'Benevolent advisor' : 'Basic advisor';
+  const crtMessage =
+    settings.advisor !== 'off' && st.phase === 'draw'
+      ? `${advisorPrefix}: ${describeHoldIndices(st.initial, suggested)}`
+      : message;
   const displayCoins = st.phase === 'draw' ? st.coins : coins;
   const displayDenom = st.phase === 'draw' ? activeDenom : denom;
   const winningRank =
@@ -467,7 +474,7 @@ export default function VideoPoker({
         </div>
 
         {/* Classic CRT Status Readout Strip */}
-        <div className={`crt-status-bar${isWin ? ' crt-status-win' : ''}`}>{message}</div>
+        <div className={`crt-status-bar${isWin ? ' crt-status-win' : ''}`}>{crtMessage}</div>
         {flash && <div className="rebate-flash">{flash}</div>}
       </CasinoMachine>
 

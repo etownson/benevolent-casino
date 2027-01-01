@@ -19,7 +19,13 @@ import { mulberry32 } from '../src/core/rng';
 import { autoHoldPayingHand, classify } from '../src/core/videopoker/classify';
 import { JOB_9_6, JOB_12_9, JOB_BENEVOLENT, payoutFor, PayTable, HandRank } from '../src/core/videopoker/types';
 import { deal, drawAndSettle, makeState, playHandAuto, toggleHold } from '../src/core/videopoker/engine';
-import { recommendHolds, describeHold } from '../src/core/videopoker/strategy';
+import {
+  recommendHolds,
+  benevolentHolds,
+  adviseHolds,
+  describeHold,
+  describeHoldIndices,
+} from '../src/core/videopoker/strategy';
 import { c } from './helpers';
 
 const BET = 5;
@@ -178,6 +184,65 @@ describe('describeHold (advisor labels)', () => {
     expect(describeHold([c(10, 0), c(13, 0), c(2, 1), c(5, 2), c(8, 3)])).toBe('Suited 10/face card');
     expect(describeHold([c(11, 3), c(10, 3), c(2, 0), c(5, 1), c(8, 2)])).toBe('Suited 10/face card');
   });
+
+  it('uses human-readable labels for pat hands and Benevolent optimal draws', () => {
+    expect(describeHold([c(7, 0), c(7, 1), c(7, 2), c(2, 3), c(2, 0)])).toBe('Keep full house');
+    expect(describeHold([c(7, 0), c(7, 1), c(7, 2), c(7, 3), c(2, 0)])).toBe('Keep four of a kind');
+    expect(describeHold([c(7, 0), c(7, 1), c(7, 2), c(7, 3), c(2, 0)], 'benevolent')).toBe('Four of a kind');
+    expect(describeHold([c(8, 0), c(11, 1), c(12, 1), c(13, 0), c(14, 0)], 'benevolent')).toBe('3 to a flush');
+    expect(describeHold([c(9, 0), c(10, 0), c(11, 2), c(13, 1), c(14, 0)], 'benevolent')).toBe(
+      '4 to an inside straight',
+    );
+    expect(describeHold([c(2, 1), c(8, 0), c(11, 2), c(12, 1), c(13, 0)], 'benevolent')).toBe('3 high cards');
+    expect(describeHoldIndices([c(10, 0), c(14, 0), c(2, 1), c(3, 1), c(4, 2)], [0, 1])).toBe('Suited 10/Ace');
+  });
+});
+
+describe('benevolentHolds — exact EV-optimal strategy for JOB_BENEVOLENT', () => {
+  it('prefers 4 to a flush over 3 to a royal flush (and over high pair with 3 high cards)', () => {
+    // 2♣ T♣ J♦ Q♣ A♣: basic holds 3 to royal [1,3,4]; benevolent holds 4 to flush [0,1,3,4]
+    const hRoyalVsFlush = [c(2, 0), c(10, 0), c(11, 1), c(12, 0), c(14, 0)];
+    expect(s(adviseHolds(hRoyalVsFlush, 'basic'))).toEqual([1, 3, 4]);
+    expect(s(adviseHolds(hRoyalVsFlush, 'benevolent', JOB_BENEVOLENT, 5))).toEqual([0, 1, 3, 4]);
+
+    // 2♣ J♣ J♦ Q♣ K♣: basic holds high pair [1,2]; benevolent holds 4 to flush [0,1,3,4]
+    const hPairVsFlush = [c(2, 0), c(11, 0), c(11, 1), c(12, 0), c(13, 0)];
+    expect(s(adviseHolds(hPairVsFlush, 'basic'))).toEqual([1, 2]);
+    expect(s(adviseHolds(hPairVsFlush, 'benevolent', JOB_BENEVOLENT, 5))).toEqual([0, 1, 3, 4]);
+  });
+
+  it('holds 3 to a flush over 2 suited high cards, 2 unsuited high cards, and discard-all', () => {
+    // 8♣ J♦ Q♦ K♣ A♣: benevolent keeps 8♣ K♣ A♣ [0,3,4] over K♣ A♣
+    const h1 = [c(8, 0), c(11, 1), c(12, 1), c(13, 0), c(14, 0)];
+    expect(s(benevolentHolds(h1, JOB_BENEVOLENT, 5))).toEqual([0, 3, 4]);
+
+    // 5♣ 6♥ 7♦ 9♣ T♣: basic discards all; benevolent keeps 3 to flush [0,3,4]
+    const h2 = [c(5, 0), c(6, 2), c(7, 1), c(9, 0), c(10, 0)];
+    expect(recommendHolds(h2)).toEqual([]);
+    expect(s(benevolentHolds(h2, JOB_BENEVOLENT, 5))).toEqual([0, 3, 4]);
+  });
+
+  it('draws 4 to an inside straight with 3 high cards over 2 unsuited high cards', () => {
+    const h = [c(9, 0), c(10, 0), c(11, 2), c(13, 1), c(14, 0)];
+    expect(s(benevolentHolds(h, JOB_BENEVOLENT, 5))).toEqual([1, 2, 3, 4]);
+  });
+
+  it('adapts to 1–4 coin Royal payout (keeps dealt 9× flush & low pair over royal draws)', () => {
+    // 2♣ T♣ J♣ Q♣ A♣: at 5 coins (800× royal) break flush for 4-to-royal; at 1–4 coins (250×) keep flush
+    const flushWith4Royal = [c(2, 0), c(10, 0), c(11, 0), c(12, 0), c(14, 0)];
+    expect(s(benevolentHolds(flushWith4Royal, JOB_BENEVOLENT, 5))).toEqual([1, 2, 3, 4]);
+    expect(s(benevolentHolds(flushWith4Royal, JOB_BENEVOLENT, 1))).toEqual([0, 1, 2, 3, 4]);
+    expect(s(benevolentHolds(flushWith4Royal, JOB_BENEVOLENT, 4))).toEqual([0, 1, 2, 3, 4]);
+
+    // T♣ T♦ J♦ Q♣ A♣: at 1–4 coins keep low pair TT [0,1] over 3-to-royal [0,3,4]
+    const pairVs3Royal = [c(10, 0), c(10, 1), c(11, 1), c(12, 0), c(14, 0)];
+    expect(s(benevolentHolds(pairVs3Royal, JOB_BENEVOLENT, 1))).toEqual([0, 1]);
+  });
+
+  it('holds the 4 matching cards on four of a kind (matching auto-hold)', () => {
+    const quads = [c(7, 0), c(14, 3), c(7, 1), c(7, 2), c(7, 3)];
+    expect(s(benevolentHolds(quads, JOB_BENEVOLENT, 5))).toEqual([0, 2, 3, 4]);
+  });
 });
 
 describe('autoHoldPayingHand (auto-hold highest paying hand)', () => {
@@ -329,19 +394,20 @@ describe('autoHoldPayingHand (auto-hold highest paying hand)', () => {
 
 // --- Deterministic pins (regenerate: npx tsx sim/pins.ts) --------------------
 
-function runPin(table: PayTable, n: number, seed: number): number {
+function runPin(table: PayTable, n: number, seed: number, benevolent = false): number {
   const rng = mulberry32(seed);
   const state = makeState(table);
+  const holdFn = benevolent ? (cards: number[]) => benevolentHolds(cards, table, BET) : recommendHolds;
   let totalNet = 0;
   for (let i = 0; i < n; i++) {
-    totalNet += playHandAuto(state, BET, rng, recommendHolds).net;
+    totalNet += playHandAuto(state, BET, rng, holdFn).net;
   }
   return totalNet;
 }
 
-describe('fixed-seed pins — perfect play (Wizard simple strategy)', () => {
+describe('fixed-seed pins — basic & benevolent strategies', () => {
   it(
-    '9/6 @ 200k hands, seed 20261227 → totalNet −19225 (return 98.0775%)',
+    '9/6 basic @ 200k hands, seed 20261227 → totalNet −19225 (return 98.0775%)',
     () => {
       const net = runPin(JOB_9_6, 200_000, 20261227);
       expect(net).toBe(-19225);
@@ -352,7 +418,7 @@ describe('fixed-seed pins — perfect play (Wizard simple strategy)', () => {
   );
 
   it(
-    'Benevolent JoB @ 200k hands, seed 20261227 → totalNet +262350 (return 126.235%)',
+    'Benevolent JoB basic @ 200k hands, seed 20261227 → totalNet +262350 (return 126.235%)',
     () => {
       const net = runPin(JOB_BENEVOLENT, 200_000, 20261227);
       expect(net).toBe(262350);
@@ -362,10 +428,23 @@ describe('fixed-seed pins — perfect play (Wizard simple strategy)', () => {
     120_000,
   );
 
+  it(
+    'Benevolent JoB benevolent strategy @ 200k hands, seed 20261227 → totalNet +268280 (return 126.828%)',
+    () => {
+      const net = runPin(JOB_BENEVOLENT, 200_000, 20261227, true);
+      expect(net).toBe(268280);
+      const ret = net / (200_000 * BET) + 1;
+      expect(ret * 100).toBeCloseTo(126.828, 4);
+    },
+    120_000,
+  );
+
   it('Benevolent JoB is strongly positive-EV on the same deals where 9/6 loses', () => {
     const n96 = runPin(JOB_9_6, 50_000, 20261227);
     const nBen = runPin(JOB_BENEVOLENT, 50_000, 20261227);
+    const nBenOpt = runPin(JOB_BENEVOLENT, 50_000, 20261227, true);
     expect(nBen).toBeGreaterThan(n96);
+    expect(nBenOpt).toBeGreaterThan(nBen);
     expect(nBen).toBeGreaterThan(0);
   });
 });

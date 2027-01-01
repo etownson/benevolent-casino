@@ -3822,6 +3822,70 @@ body {
   font-size: 13.5px;
 }
 
+.settings-advisor-block {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.settings-advisor-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.settings-advisor-label {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--cream);
+}
+
+.advisor-selector {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.advisor-opt {
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+.advisor-opt:hover:not(.advisor-opt-active) {
+  color: var(--cream);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.advisor-opt-active {
+  background: linear-gradient(135deg, var(--brass-bright), var(--brass));
+  color: #160f07;
+  border-color: var(--brass-bright);
+  box-shadow: 0 0 12px var(--cabinet-glow);
+}
+
+.settings-advisor-desc {
+  margin-top: 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .settings-actions {
   display: flex;
   gap: 8px;
