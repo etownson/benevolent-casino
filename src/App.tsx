@@ -757,9 +757,7 @@ export default function App() {
             </button>
           )}
 
-          <div className="app-bankroll" key={Math.floor(bankroll)}>
-            {fmt(bankroll)} CR
-          </div>
+          <div className="app-bankroll">{fmt(bankroll)} CR</div>
 
           {canLeaderboard && (
             <button

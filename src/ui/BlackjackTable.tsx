@@ -25,6 +25,7 @@ import {
 } from '../core/blackjack/engine';
 import { adviseBlackjack, insuranceAdvice } from '../core/blackjack/strategy';
 import {
+  AI_PROPAGANDA_LINES,
   BjWinOutcome,
   bjAfterSettleDelayMs,
   buildAiBrokeMessage,
@@ -34,8 +35,7 @@ import {
   chooseBlackjackAutoBet,
   clampBlackjackBet,
   describeBlackjackMove,
-  getAiBigWinQuip,
-  getAiPropagandaLine,
+  getAiMessageForHand,
   getBjAutoTimings,
 } from './aiAutoPlay';
 import { MachineProps } from './types';
@@ -121,8 +121,9 @@ export default function BlackjackTable({
   const [aiPendingBtn, setAiPendingBtn] = useState<
     'deal' | 'next' | 'ins-no' | BlackjackAction | null
   >(null);
-  const [aiQuipIdx, setAiQuipIdx] = useState(() => Math.floor(Math.random() * 18));
-  const [aiWinQuip, setAiWinQuip] = useState<string | null>(null);
+  const [aiQuipBaseIdx, setAiQuipBaseIdx] = useState(() =>
+    Math.floor(Math.random() * AI_PROPAGANDA_LINES.length),
+  );
   const roundNo = useRef(0);
   const deductedRef = useRef(0);
   const autoStandTimerRef = useRef<number | null>(null);
@@ -132,7 +133,6 @@ export default function BlackjackTable({
   const aiActiveRef = useRef(aiActive);
   aiActiveRef.current = aiActive;
   const aiHandsRef = useRef(0);
-  const aiWinQuipIdxRef = useRef(0);
   const lastOutcomeRef = useRef<BjWinOutcome>('loss');
   const lastRebateRef = useRef(false);
   const aiPaused = overlayPaused || showPlaque;
@@ -232,14 +232,6 @@ export default function BlackjackTable({
     if (aiActiveRef.current) {
       aiHandsRef.current += 1;
       setAiHands(aiHandsRef.current);
-      if (
-        outcome === 'natural_bj' ||
-        outcome === 'big_win' ||
-        outcome === 'twenty_one' ||
-        (outcome === 'win' && aiHandsRef.current % 2 === 0)
-      ) {
-        setAiWinQuip(getAiBigWinQuip(aiWinQuipIdxRef.current++, screenName));
-      }
     }
 
     const detail = st.lastEvent?.type === 'settle' ? st.lastEvent.detail.join(' · ') : '';
@@ -259,7 +251,6 @@ export default function BlackjackTable({
     sfx.chip();
     setLastPaid(0);
     setLastWon(false);
-    setAiWinQuip(null);
     setNaturalPending(false);
     adjust(-wager);
     deductedRef.current = wager;
@@ -374,7 +365,7 @@ export default function BlackjackTable({
   function engageAiNow() {
     aiHandsRef.current = 0;
     setAiHands(0);
-    setAiWinQuip(null);
+    setAiQuipBaseIdx(Math.floor(Math.random() * AI_PROPAGANDA_LINES.length));
     setAiPendingBtn(null);
     setAiActionText('Autonomous Leisure™ online — preparing deal…');
     setAiActive(true);
@@ -384,7 +375,6 @@ export default function BlackjackTable({
   function stopAiManual() {
     setAiActive(false);
     setAiPendingBtn(null);
-    setAiWinQuip(null);
     sfx.aiDisengage();
     setMessage(buildAiDisengageMessage(screenName, aiHandsRef.current));
   }
@@ -432,22 +422,12 @@ export default function BlackjackTable({
     if (aiActive && milestoneReached) {
       setAiActive(false);
       setAiPendingBtn(null);
-      setAiWinQuip(null);
       setMessage(
         `🤖 BCC AI™ REACHED ${fmt(goalCredits)} CR! HANDING CONTROLS BACK TO YOU FOR YOUR AWESOME PRIZE!`,
       );
       onAiMilestoneReached(aiHandsRef.current);
     }
   }, [aiActive, milestoneReached, goalCredits, onAiMilestoneReached]);
-
-  // Rotate satirical AI lifestyle propaganda while active.
-  useEffect(() => {
-    if (!aiActive || aiPaused) return;
-    const id = window.setInterval(() => {
-      setAiQuipIdx((i) => i + 1);
-    }, 7500);
-    return () => window.clearInterval(id);
-  }, [aiActive, aiPaused]);
 
   // Single-timer sequential AI Auto-Play engine for Benevolent Blackjack.
   useEffect(() => {
@@ -723,7 +703,7 @@ export default function BlackjackTable({
     </div>
   );
 
-  const aiPropaganda = aiWinQuip ?? getAiPropagandaLine(aiQuipIdx, screenName);
+  const aiPropaganda = getAiMessageForHand(aiQuipBaseIdx, aiHands, screenName);
 
   return (
     <div className="table-page">
@@ -753,7 +733,6 @@ export default function BlackjackTable({
               handsPlayed={aiHands}
               actionText={aiActionText}
               propagandaLine={aiPropaganda}
-              isWinQuip={Boolean(aiWinQuip)}
               paused={aiPaused}
               autoBet={aiAutoBet}
               wagerLabel={`${fmt(bet)} CR`}
@@ -771,7 +750,7 @@ export default function BlackjackTable({
         }
         extraHeaderRight={
           <>
-            {settings.countMirror && st.phase !== 'betting' && (
+            {settings.countMirror && (
               <span className="count-mirror" title="Hi-Lo running / true count">
                 RC {countRef.current.counter.running} · TC{' '}
                 {formatTrue(countRef.current.counter.trueCount(st.shoe.length / 2))}
@@ -858,16 +837,27 @@ export default function BlackjackTable({
                 </div>
               )}
             </div>
-            {dealerTotal && (
-              <div className="hand-total-pill">
-                {dealerTotal.total}
-                {dealerTotal.soft ? ' SOFT' : ''}
-              </div>
-            )}
+            <div
+              className={`hand-total-pill${dealerTotal ? '' : ' hand-total-pill-empty'}`}
+              aria-hidden={!dealerTotal || undefined}
+            >
+              {dealerTotal ? (
+                <>
+                  {dealerTotal.total}
+                  {dealerTotal.soft ? ' SOFT' : ''}
+                </>
+              ) : (
+                '\u00A0'
+              )}
+            </div>
           </div>
 
           {/* Player Seat / Active Split Hands */}
-          <div className="players-area">
+          <div
+            className={`players-area${st.playerHands.length >= 2 ? ' players-area-multi' : ''}${
+              st.playerHands.length >= 3 ? ' players-area-crowd' : ''
+            }`}
+          >
             {st.playerHands.length === 0 ? (
               <div className="bj-idle-seat">
                 <div className="seat-label">{(screenName || 'PLAYER').toUpperCase()}</div>

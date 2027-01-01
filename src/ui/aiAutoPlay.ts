@@ -27,6 +27,8 @@ export type BjWinOutcome = 'natural_bj' | 'big_win' | 'twenty_one' | 'win' | 'pu
 export const BJ_CHIPS = [1, 5, 10, 25, 50] as const;
 export const VP_DENOMS = [1, 2, 5] as const;
 export const VP_MAX_COINS = 5;
+/** Number of completed AI hands each satirical AI message stays displayed before advancing. */
+export const AI_MESSAGE_HANDS = 5;
 
 // ---------------------------------------------------------------------------
 // Milestone Stop Guard
@@ -420,6 +422,19 @@ export function formatAiLine(template: string, screenName: string): string {
 export function getAiPropagandaLine(index: number, screenName: string): string {
   const safeIdx = ((index % AI_PROPAGANDA_LINES.length) + AI_PROPAGANDA_LINES.length) % AI_PROPAGANDA_LINES.length;
   return formatAiLine(AI_PROPAGANDA_LINES[safeIdx], screenName);
+}
+
+/**
+ * Returns the comical AI text message for the current hand count, keeping the
+ * exact same message steady for `AI_MESSAGE_HANDS` (5) hands before advancing.
+ */
+export function getAiMessageForHand(
+  baseIndex: number,
+  handsPlayed: number,
+  screenName: string,
+): string {
+  const bucket = Math.floor(Math.max(0, handsPlayed) / AI_MESSAGE_HANDS);
+  return getAiPropagandaLine(baseIndex + bucket, screenName);
 }
 
 export function getAiBigWinQuip(index: number, screenName: string): string {

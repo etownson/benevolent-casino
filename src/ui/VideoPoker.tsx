@@ -20,13 +20,13 @@ import {
 } from '../core/videopoker/engine';
 import { adviseHolds, benevolentHolds, describeHoldIndices } from '../core/videopoker/strategy';
 import {
+  AI_PROPAGANDA_LINES,
   buildAiBrokeMessage,
   buildAiDisengageMessage,
   buildAlreadyAtMilestoneMessage,
   chooseVideoPokerAutoWager,
   clampVideoPokerWager,
-  getAiBigWinQuip,
-  getAiPropagandaLine,
+  getAiMessageForHand,
   getVpAutoTimings,
   nextHoldToggleIndex,
   vpAfterSettleDelayMs,
@@ -110,8 +110,9 @@ export default function VideoPoker({
   const [aiHands, setAiHands] = useState(0);
   const [aiActionText, setAiActionText] = useState('Initializing Autonomous Leisure™…');
   const [aiPendingBtn, setAiPendingBtn] = useState<AiVpBtn | null>(null);
-  const [aiQuipIdx, setAiQuipIdx] = useState(() => Math.floor(Math.random() * 18));
-  const [aiWinQuip, setAiWinQuip] = useState<string | null>(null);
+  const [aiQuipBaseIdx, setAiQuipBaseIdx] = useState(() =>
+    Math.floor(Math.random() * AI_PROPAGANDA_LINES.length),
+  );
   const handNoRef = useRef(0);
   const activeDenomRef = useRef(1);
   const bankrollRef = useRef(bankroll);
@@ -119,7 +120,6 @@ export default function VideoPoker({
   const aiActiveRef = useRef(aiActive);
   aiActiveRef.current = aiActive;
   const aiHandsRef = useRef(0);
-  const aiWinQuipIdxRef = useRef(0);
   const vpScannedHandRef = useRef(-1);
   const lastRebateRef = useRef(false);
   const aiPaused = overlayPaused || showPlaque;
@@ -145,7 +145,6 @@ export default function VideoPoker({
     vpScannedHandRef.current = -1;
     activeDenomRef.current = d;
     setActiveDenom(d);
-    setAiWinQuip(null);
     sfx.chip();
     adjust(-wager);
     deal(st, c, mulberry32((Math.random() * 0xffffffff) >>> 0));
@@ -219,12 +218,6 @@ export default function VideoPoker({
     if (aiActiveRef.current) {
       aiHandsRef.current += 1;
       setAiHands(aiHandsRef.current);
-      if (
-        result.hand !== 'highCard' &&
-        (result.hand !== 'pairJacksOrBetter' || aiHandsRef.current % 2 === 0)
-      ) {
-        setAiWinQuip(getAiBigWinQuip(aiWinQuipIdxRef.current++, screenName));
-      }
     }
 
     setMessage(
@@ -303,7 +296,7 @@ export default function VideoPoker({
     aiHandsRef.current = 0;
     vpScannedHandRef.current = -1;
     setAiHands(0);
-    setAiWinQuip(null);
+    setAiQuipBaseIdx(Math.floor(Math.random() * AI_PROPAGANDA_LINES.length));
     setAiPendingBtn(null);
     setAiActionText('Autonomous Leisure™ online — preparing deal…');
     setAiActive(true);
@@ -313,7 +306,6 @@ export default function VideoPoker({
   function stopAiManual() {
     setAiActive(false);
     setAiPendingBtn(null);
-    setAiWinQuip(null);
     vpScannedHandRef.current = -1;
     sfx.aiDisengage();
     setMessage(buildAiDisengageMessage(screenName, aiHandsRef.current));
@@ -362,7 +354,6 @@ export default function VideoPoker({
     if (aiActive && milestoneReached) {
       setAiActive(false);
       setAiPendingBtn(null);
-      setAiWinQuip(null);
       vpScannedHandRef.current = -1;
       setMessage(
         `🤖 BCC AI™ REACHED ${fmt(goalCredits)} CR! HANDING CONTROLS BACK TO YOU FOR YOUR AWESOME PRIZE!`,
@@ -370,15 +361,6 @@ export default function VideoPoker({
       onAiMilestoneReached(aiHandsRef.current);
     }
   }, [aiActive, milestoneReached, goalCredits, onAiMilestoneReached]);
-
-  // Rotate satirical AI lifestyle propaganda while active.
-  useEffect(() => {
-    if (!aiActive || aiPaused) return;
-    const id = window.setInterval(() => {
-      setAiQuipIdx((i) => i + 1);
-    }, 7500);
-    return () => window.clearInterval(id);
-  }, [aiActive, aiPaused]);
 
   // Single-timer sequential AI Auto-Play engine for Benevolent Jacks or Better.
   useEffect(() => {
@@ -639,6 +621,7 @@ export default function VideoPoker({
             }}
           >
             <span className="cab-btn-hero-main">DRAW</span>
+            <span className="cab-btn-hero-sub">{fmt(displayCoins * displayDenom)} CR</span>
             <span className="keycap cab-btn-key">SPACE</span>
           </button>
         ) : (
@@ -662,7 +645,7 @@ export default function VideoPoker({
     </div>
   );
 
-  const aiPropaganda = aiWinQuip ?? getAiPropagandaLine(aiQuipIdx, screenName);
+  const aiPropaganda = getAiMessageForHand(aiQuipBaseIdx, aiHands, screenName);
 
   return (
     <div className="table-page">
@@ -683,10 +666,9 @@ export default function VideoPoker({
               handsPlayed={aiHands}
               actionText={aiActionText}
               propagandaLine={aiPropaganda}
-              isWinQuip={Boolean(aiWinQuip)}
               paused={aiPaused}
               autoBet={aiAutoBet}
-              wagerLabel={`${displayCoins}×${displayDenom} (${fmt(displayCoins * displayDenom)} CR)`}
+              wagerLabel={`${fmt(displayCoins * displayDenom)} CR`}
               bankroll={bankroll}
               goalCredits={goalCredits}
               rewardsClaimed={rewardsClaimed}
@@ -740,6 +722,14 @@ export default function VideoPoker({
         {/* Authentic Illuminated Vegas CRT Paytable Matrix */}
         <div className="vp-matrix-wrap">
           <table className="vp-matrix">
+            <colgroup>
+              <col className="vp-col-hand" />
+              <col className="vp-col-coin" />
+              <col className="vp-col-coin" />
+              <col className="vp-col-coin" />
+              <col className="vp-col-coin" />
+              <col className="vp-col-coin" />
+            </colgroup>
             <thead>
               <tr>
                 <th className="vp-m-hand">
@@ -803,7 +793,7 @@ export default function VideoPoker({
                   aria-disabled={aiActive || st.phase !== 'draw' || undefined}
                 >
                   <span className={`vp-hold-pill${st.held[i] ? ' vp-hold-pill-on' : ''}`}>
-                    {st.held[i] ? 'HELD' : st.phase === 'draw' ? 'HOLD' : ''}
+                    {st.held[i] ? 'HELD' : st.phase === 'draw' ? 'HOLD' : '\u00A0'}
                   </span>
                   <CardView
                     card={c}

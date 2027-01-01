@@ -13,6 +13,7 @@ import { GOAL_CREDITS, TOTAL_REWARDS } from '../src/ui/progression';
 import {
   AI_BIG_WIN_QUIPS,
   AI_BRIEFING_BENEFITS,
+  AI_MESSAGE_HANDS,
   AI_PROPAGANDA_LINES,
   BJ_CHIPS,
   bjAfterSettleDelayMs,
@@ -28,6 +29,7 @@ import {
   computeHoldTogglePlan,
   describeBlackjackMove,
   getAiBigWinQuip,
+  getAiMessageForHand,
   getAiPropagandaLine,
   getBjAutoTimings,
   getVpAutoTimings,
@@ -257,5 +259,21 @@ describe('comical BCC AI satire copy', () => {
     expect(buildAlreadyAtMilestoneMessage('AcePlayer', 0)).toContain('AcePlayer');
     expect(buildAiBrokeMessage('AcePlayer')).toContain('Dignity Top-Up');
     expect(buildAiDisengageMessage('AcePlayer', 12)).toContain('12 hands');
+  });
+
+  it('keeps the exact same AI text message steady for 5 full hands before advancing', () => {
+    expect(AI_MESSAGE_HANDS).toBe(5);
+    const base = 2;
+    const first = getAiMessageForHand(base, 0, 'AcePlayer');
+    for (let h = 1; h < 5; h++) {
+      expect(getAiMessageForHand(base, h, 'AcePlayer')).toBe(first);
+    }
+    const second = getAiMessageForHand(base, 5, 'AcePlayer');
+    expect(second).not.toBe(first);
+    for (let h = 6; h < 10; h++) {
+      expect(getAiMessageForHand(base, h, 'AcePlayer')).toBe(second);
+    }
+    const third = getAiMessageForHand(base, 10, 'AcePlayer');
+    expect(third).not.toBe(second);
   });
 });

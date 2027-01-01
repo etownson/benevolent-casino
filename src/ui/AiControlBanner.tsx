@@ -9,7 +9,6 @@ export default function AiControlBanner({
   handsPlayed,
   actionText,
   propagandaLine,
-  isWinQuip = false,
   paused = false,
   autoBet,
   wagerLabel,
@@ -23,7 +22,6 @@ export default function AiControlBanner({
   handsPlayed: number;
   actionText: string;
   propagandaLine: string;
-  isWinQuip?: boolean;
   paused?: boolean;
   autoBet: boolean;
   wagerLabel: string;
@@ -39,7 +37,7 @@ export default function AiControlBanner({
 
   return (
     <div
-      className={`ai-strip${isWinQuip ? ' ai-strip-win' : ''}${paused ? ' ai-strip-paused' : ''}`}
+      className={`ai-strip${paused ? ' ai-strip-paused' : ''}`}
       role="status"
       aria-live="polite"
     >
@@ -47,14 +45,14 @@ export default function AiControlBanner({
         <div className="ai-strip-id">
           <span className="ai-pulse-dot" aria-hidden="true" />
           <span className="ai-strip-title">
-            {paused ? 'BCC AI™ PAUSED' : 'BENEVOLENCE AI™ PLAYING FOR YOU'}
+            {paused ? 'BCC AI™ PAUSED' : 'BENEVOLENCE AI™'}
           </span>
           <span className="ai-strip-stat" title="Hands effortlessly handled by BCC AI™ this session">
-            {handsPlayed} {handsPlayed === 1 ? 'HAND' : 'HANDS'} OUTSOURCED
+            {handsPlayed} {handsPlayed === 1 ? 'HAND' : 'HANDS'}
           </span>
           {!allWon && (
             <span className="ai-strip-goal" title="AI stops automatically when this goal is reached">
-              🎯 {fmt(remaining)} CR TO PRIZE STOP
+              🎯 {fmt(remaining)} CR TO PRIZE
             </span>
           )}
         </div>
@@ -70,7 +68,7 @@ export default function AiControlBanner({
                 : 'Fixed Wager: AI plays your selected wager. Click to let AI scale stakes automatically.'
             }
           >
-            {autoBet ? `SMART BET · ${wagerLabel}` : `LOCKED BET · ${wagerLabel}`}
+            {autoBet ? `AUTO-BET · ${wagerLabel}` : `FIXED · ${wagerLabel}`}
           </button>
 
           <button
@@ -88,7 +86,7 @@ export default function AiControlBanner({
             onClick={onStop}
             title="Take back manual control (A or Esc)"
           >
-            TAKE BACK CONTROL
+            STOP AI
             <span className="keycap ai-strip-key">A</span>
           </button>
         </div>
@@ -97,9 +95,11 @@ export default function AiControlBanner({
       <div className="ai-strip-bottom">
         <span className="ai-strip-action">
           <span className="ai-strip-action-tag">AI MOVE</span>
-          <span className="ai-strip-action-val">{actionText}</span>
+          <span className="ai-strip-action-val" title={actionText}>
+            {actionText}
+          </span>
         </span>
-        <span className={`ai-strip-quip${isWinQuip ? ' ai-strip-quip-win' : ''}`}>
+        <span className="ai-strip-quip" title={propagandaLine}>
           “{propagandaLine}”
         </span>
       </div>
